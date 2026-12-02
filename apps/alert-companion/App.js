@@ -10,6 +10,7 @@ import {
   RefreshControl,
   AppState,
   StatusBar,
+  Platform,
   SafeAreaView,
   StyleSheet,
   Text,
@@ -47,6 +48,11 @@ export default function App() {
   const [profile, setProfile] = useState(null)
   const [connected, setConnected] = useState(false)
   const [logoFailed, setLogoFailed] = useState(false)
+  const [incoming,setIncoming]=useState(null)
+  const [clock,setClock]=useState(Date.now())
+  const [decisionBusy,setDecisionBusy]=useState(false)
+  const [dismissed,setDismissed]=useState(null)
+  const [decisionError,setDecisionError]=useState('')
   const [tripData,setTripData]=useState(null)
   const [dataError,setDataError]=useState('')
   const [refreshing,setRefreshing]=useState(false)
@@ -82,6 +88,51 @@ export default function App() {
       const current=await supabase.auth.getSession()
       if(current.data?.session?.user?.id===session.user.id){setProfile(snapshot.profile);setTripData(snapshot);setDataError('')}
     }catch(e){setDataError(e.message)}finally{setRefreshing(false)}
+  }
+  useEffect(()=>{
+    setIncoming(null);setDismissed(null);setDecisionError('')
+  },[company?.id,session?.user?.id])
+  useEffect(()=>{
+    if(!company?.id||!session?.access_token||!supabase)return
+    let live=true,running=false
+    const poll=async()=>{
+      if(running||AppState.currentState!=='active')return
+      running=true
+      try{
+        const now=new Date().toISOString()
+        const [b,o]=await Promise.all([
+          supabase.from('booking_requests').select('id,pickup_address,dropoff_address,estimated_price_eur,price_currency,ride_datetime,decision_deadline_at').eq('company_id',company.id).eq('status','new').gt('decision_deadline_at',now).order('decision_deadline_at').limit(1),
+          supabase.from('rescue_opportunities').select('id,rescue_request_id,expires_at,rescue:rescue_requests(id,status,preview_pickup_label,preview_dropoff_label,preview_ride_datetime,preview_estimated_price)').eq('company_id',company.id).eq('status','OFFERED').gt('expires_at',now).order('expires_at').limit(5)
+        ])
+        if(b.error||o.error)throw b.error||o.error
+        const direct=(b.data||[]).map(x=>({key:'b:'+x.id,id:x.id,kind:'booking',deadline:Date.parse(x.decision_deadline_at),pickup:x.pickup_address,dropoff:x.dropoff_address,when:x.ride_datetime,price:fare(x)==null?'—':'€'+fare(x).toFixed(2)}))
+        const rescue=(o.data||[]).filter(x=>x.rescue?.status==='OPEN').map(x=>({key:'r:'+x.id,id:x.rescue_request_id,kind:'rescue',deadline:Date.parse(x.expires_at),pickup:x.rescue.preview_pickup_label,dropoff:x.rescue.preview_dropoff_label,when:x.rescue.preview_ride_datetime,price:x.rescue.preview_estimated_price||'—'}))
+        const next=[...direct,...rescue].filter(x=>x.key!==dismissed&&x.deadline>Date.now()).sort((a,b)=>a.deadline-b.deadline)[0]||null
+        if(live){setIncoming(next);setClock(Date.now())}
+      }catch(e){if(live)setDecisionError(e.message||'Trip refresh failed')}
+      finally{running=false}
+    }
+    poll()
+    const timer=setInterval(poll,2500)
+    const sub=AppState.addEventListener('change',state=>{if(state==='active')poll()})
+    return()=>{live=false;clearInterval(timer);sub.remove()}
+  },[company?.id,session?.access_token,supabase,dismissed])
+  useEffect(()=>{const timer=setInterval(()=>setClock(Date.now()),500);return()=>clearInterval(timer)},[])
+  const decide=async(accept)=>{
+    if(!incoming||decisionBusy||incoming.deadline<=Date.now())return
+    const trip=incoming
+    if(!accept&&trip.kind==='rescue'){setDismissed(trip.key);setIncoming(null);return}
+    setDecisionBusy(true);setDecisionError('')
+    try{
+      const payload={action:trip.kind==='rescue'?'accept':accept?'accept_booking':'decline',companyId:company.id,...(trip.kind==='rescue'?{rescueRequestId:trip.id}:{bookingRequestId:trip.id})}
+      const res=await fetch(TAXIO_API_ORIGIN+'/api/rescue',{method:'POST',headers:{Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'},body:JSON.stringify(payload)})
+      const data=await res.json()
+      if(!res.ok||data.ok!==true)throw new Error(data.error||data.code||'Trip action failed')
+      setDismissed(trip.key);setIncoming(null)
+      setStatus(accept?t('Request accepted','Demande acceptée','Aanvraag geaccepteerd'):t('Request declined','Demande refusée','Aanvraag geweigerd'))
+      refresh()
+    }catch(e){setDecisionError(e.message)}
+    finally{setDecisionBusy(false)}
   }
   const availability=profile?.availability_status||null
   const changeAvailability=async()=>{
@@ -175,13 +226,14 @@ export default function App() {
   const logo = /^https:\/\//i.test(profile?.logo_url || '') && !logoFailed ? profile.logo_url : null
   const open = path => Linking.openURL(TAXIO_API_ORIGIN + path).catch(()=>setStatus(t('Could not open link','Impossible d’ouvrir le lien','Link openen mislukt')))
   const button = (label, action, secondary=false, disabled=false) => <TouchableOpacity accessibilityRole="button" disabled={disabled} onPress={action} style={[secondary?styles.secondary:styles.primary,disabled&&{opacity:.5}]}><Text style={secondary?styles.secondaryText:styles.primaryText}>{label}</Text></TouchableOpacity>
-  const header = <View style={styles.header}>{session && logo ? <Image source={{uri:logo}} style={styles.headerLogo} onError={()=>setLogoFailed(true)}/> : !session ? <Image source={{uri:TAXIO_API_ORIGIN+'/taxio-logo.png'}} style={styles.headerLogo} resizeMode="contain"/> : null}<Text numberOfLines={1} style={styles.headerName}>{session ? name : 'TAXIO Driver'}</Text><View style={styles.pill}><TouchableOpacity accessibilityLabel={t('Change theme','Changer le thème','Thema wijzigen')} onPress={()=>preference(lang,!dark)} style={styles.small}><Text style={styles.text}>{dark?'☾':'☀'}</Text></TouchableOpacity>{['NL','FR','EN'].map(l=><TouchableOpacity key={l} onPress={()=>preference(l,dark)} style={[styles.small,lang===l&&styles.selected]}><Text style={lang===l?styles.primaryText:styles.muted}>{l}</Text></TouchableOpacity>)}</View></View>
-  const identity = <View style={styles.identity}>{logo?<Image source={{uri:logo}} onError={()=>setLogoFailed(true)} style={styles.avatar}/>:<View style={[styles.avatar,styles.initial]}><Text style={styles.title}>{name.slice(0,2).toUpperCase()}</Text></View>}<View style={{flex:1}}><Text style={styles.title}>{t('Welcome','Bienvenue','Welkom')}</Text><Text style={styles.muted}>{name}</Text></View></View>
+  const controls=<View style={styles.pill}>{['NL','FR','EN'].map(l=><TouchableOpacity key={l} onPress={()=>preference(l,dark)} style={[styles.small,lang===l&&styles.selected]}><Text style={lang===l?styles.primaryText:styles.muted}>{l}</Text></TouchableOpacity>)}<TouchableOpacity accessibilityLabel={t('Change theme','Changer le thème','Thema wijzigen')} onPress={()=>preference(lang,!dark)} style={styles.small}><Text style={styles.text}>{dark?'☾':'☀'}</Text></TouchableOpacity></View>
+  const header = !session?<View style={[styles.header,{justifyContent:'flex-end'}]}>{controls}</View>:null
+  const identity = <View style={styles.identity}>{logo?<Image source={{uri:logo}} onError={()=>setLogoFailed(true)} style={styles.avatar}/>:<View style={[styles.avatar,styles.initial]}><Text style={styles.title}>{name.slice(0,2).toUpperCase()}</Text></View>}<View style={{flex:1,minWidth:0}}><Text style={styles.title}>{t('Welcome','Bienvenue','Welkom')}</Text><Text numberOfLines={2} style={styles.muted}>{name}</Text></View>{controls}</View>
   const renderTrip = row=><View key={row.id} style={[styles.card,styles.line]}><Text style={styles.metricIcon}>▤</Text><View style={{flex:1}}><Text style={styles.text} numberOfLines={2}>{row.pickup_address||'—'} → {row.dropoff_address||'—'}</Text><Text style={styles.muted}>{new Date(row.completed_at).toLocaleString(lang==='NL'?'nl-BE':lang==='FR'?'fr-BE':'en-GB')}</Text></View><Text style={styles.title}>{fare(row)==null?'—':'€'+fare(row).toFixed(2)}</Text></View>
   const test = async()=>{setBusy(true);try{await sendNativeTestAlert(session.access_token);setStatus(t('Test alert requested','Alerte test demandée','Testmelding aangevraagd'))}catch(e){setStatus(e.message)}finally{setBusy(false)}}
   return <SafeAreaView style={styles.screen}><StatusBar barStyle={dark?'light-content':'dark-content'}/>{header}
     <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled" refreshControl={session?<RefreshControl refreshing={refreshing} onRefresh={refresh}/>:undefined}>
-      {!session ? <><View style={[styles.hero,{minHeight:Math.max(210,height*.30)}]}><Image source={{uri:TAXIO_API_ORIGIN+'/taxio-logo.png'}} style={styles.brandLogo} resizeMode="contain"/><Text style={styles.brand}>TAXIO <Text style={{color:'#FFCC00'}}>Driver</Text></Text><Text style={styles.tagline}>{t('Receive trip requests and manage rides','Recevez et gérez vos courses','Ontvang en beheer ritten')}</Text></View><View style={styles.loginForm}>
+      {!session ? <><View style={[styles.hero,{minHeight:Math.max(210,height*.30)}]}><Image source={{uri:TAXIO_API_ORIGIN+'/taxio-logo.png'}} style={styles.brandLogo} resizeMode="contain"/></View><View style={styles.loginForm}>
       <View style={styles.field}><Text style={styles.fieldIcon}>✉</Text><TextInput autoCapitalize="none" keyboardType="email-address" autoComplete="email" placeholderTextColor={styles.muted.color} placeholder="Email" value={email} onChangeText={setEmail} style={styles.fieldInput}/></View>
       <View style={styles.field}><Text style={styles.fieldIcon}>⚿</Text><TextInput autoCapitalize="none" secureTextEntry={!showPassword} placeholderTextColor={styles.muted.color} placeholder={t('Password','Mot de passe','Wachtwoord')} value={password} onChangeText={setPassword} style={styles.fieldInput}/><TouchableOpacity accessibilityLabel={showPassword?'Hide password':'Show password'} onPress={()=>setShowPassword(v=>!v)} style={{padding:8}}><Text style={styles.fieldIcon}>{showPassword?'◉':'◎'}</Text></TouchableOpacity></View>
       {button(t('Log in','Connexion','Inloggen'),login,false,busy)}
@@ -195,9 +247,10 @@ export default function App() {
       {tab==='trips'&&<><Text style={styles.title}>{t('Completed trips','Courses terminées','Afgeronde ritten')}</Text>{tripData?.trips?.length?tripData.trips.map(renderTrip):<View style={styles.card}><Text style={styles.muted}>{tripData?t('No completed trips found','Aucune course terminée','Geen afgeronde ritten'):t('Loading trips…','Chargement…','Ritten laden…')}</Text></View>}{button(t('Open company dashboard','Ouvrir le tableau de bord','Open bedrijfsdashboard'),()=>open('/dashboard/company'),true)}</>}
             {tab==='settings'&&<View style={styles.card}><Text style={styles.title}>{t('Settings','Paramètres','Instellingen')}</Text>{button(t('Test notifications','Tester les alertes','Meldingen testen'),test,true,busy||!connected)}{button(t('Company information','Informations entreprise','Bedrijfsinformatie'),()=>open('/dashboard/company'),true)}{button(t('Support','Assistance','Ondersteuning'),()=>Linking.openURL('mailto:support@taxio.be').catch(()=>{}),true)}{button(t('Log out','Déconnexion','Uitloggen'),logout,true,busy)}</View>}
       </>}
-      {dataError&&session&&<Text style={styles.muted}>{dataError}</Text>}{busy&&<ActivityIndicator color="#FFC107"/>}{status&&<Text style={styles.muted}>{status}</Text>}
+      {dataError&&session&&<Text style={styles.muted}>{dataError}</Text>}{busy&&<ActivityIndicator color="#FFC107"/>}{status&&(!session||!connected||tab==='settings')&&<Text style={styles.muted}>{status}</Text>}{decisionError&&session&&<Text style={styles.muted}>{decisionError}</Text>}
     </ScrollView>
     {session&&<View style={styles.nav}>{[['home',t('Home','Accueil','Home')],['trips',t('Trips','Courses','Ritten')],['settings',t('Settings','Paramètres','Instellingen')]].map(([id,label])=><TouchableOpacity key={id} onPress={()=>setTab(id)} style={styles.navItem}><Text style={[styles.navIcon,{color:tab===id?(dark?'#FFCC00':'#946300'):styles.text.color}]}>{({home:'⌂',trips:'▤',settings:'⚙'})[id]}</Text><Text style={[styles.text,tab===id&&{color:dark?'#FFCC00':'#946300',fontWeight:'800'}]}>{label}</Text></TouchableOpacity>)}</View>}
+    <Modal visible={!!session&&!!incoming&&incoming.deadline>clock} transparent animationType="slide" onRequestClose={()=>{}}><View style={styles.tripOverlay}><View style={styles.tripSheet}><View style={styles.tripBanner}><Text style={styles.primaryText}>{t('Incoming trip','Course entrante','Nieuwe rit')}</Text></View><View style={styles.tripInner}><View style={styles.line}><Text style={[styles.title,{flex:1}]}>{incoming?.kind==='rescue'?'Rescue':t('New booking','Nouvelle réservation','Nieuwe boeking')}</Text><View style={styles.timer}><Text style={styles.primaryText}>{Math.max(0,Math.ceil(((incoming?.deadline||0)-clock)/1000))}s</Text></View></View><Text style={styles.muted}>{t('Pickup','Départ','Ophalen')}</Text><Text style={styles.title}>{incoming?.pickup||'—'}</Text><Text style={styles.muted}>{t('Destination','Destination','Bestemming')}</Text><Text style={styles.title}>{incoming?.dropoff||'—'}</Text>{incoming?.when&&<Text style={styles.muted}>{new Date(incoming.when).toLocaleString()}</Text>}<View style={styles.line}><Text style={[styles.text,{flex:1}]}>{t('Estimated fare','Tarif estimé','Geschatte prijs')}</Text><Text style={styles.title}>{incoming?.price||'—'}</Text></View>{decisionError&&<Text style={styles.text}>{decisionError}</Text>}<View style={styles.line}><View style={{flex:1}}>{button(incoming?.kind==='rescue'?t('Dismiss','Ignorer','Sluiten'):t('Decline','Refuser','Weigeren'),()=>decide(false),true,decisionBusy)}</View><View style={{flex:1.4}}>{button(t('Accept trip','Accepter','Accepteren'),()=>decide(true),false,decisionBusy)}</View></View></View></View></View></Modal>
     <Modal visible={qr&&!!qrUrl&&!!session} transparent animationType="fade" onRequestClose={()=>setQr(false)}><View style={styles.overlay}><View style={styles.card}><Text style={styles.title}>{t('Share your booking page','Partager votre page','Deel uw boekingspagina')}</Text><Text style={styles.text}>{name}</Text><Image accessibilityLabel="Booking QR" style={styles.qr} source={{uri:'https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=8&data='+encodeURIComponent(qrUrl)}}/><Text selectable style={styles.muted}>{shareUrl}</Text>{button(t('Share link','Partager le lien','Link delen'),()=>Share.share({message:shareUrl}).catch(()=>{}))}{button(t('Close','Fermer','Sluiten'),()=>setQr(false),true)}</View></View></Modal>
   </SafeAreaView>
 }
@@ -205,7 +258,7 @@ export default function App() {
 function makeStyles(dark) {
  const bg=dark?'#0B1323':'#F5F6F8', surface=dark?'#1E293B':'#FFFFFF', text=dark?'#FFFFFF':'#172033', muted=dark?'#AAB5C6':'#526174', border=dark?'#334155':'#D4DAE4'
  return StyleSheet.create({
- screen:{flex:1,backgroundColor:bg},line:{flexDirection:'row',alignItems:'center',gap:10},metric:{flex:1,padding:10,gap:6,minHeight:116},metricIcon:{fontSize:21,color:text},link:{color:dark?'#FFCC00':'#946300',fontWeight:'700'},headerLogo:{width:24,height:24,borderRadius:5},brandLogo:{width:74,height:74},tagline:{color:text,fontSize:15,textAlign:'center',maxWidth:250,lineHeight:21},loginForm:{gap:14,paddingHorizontal:4},field:{flexDirection:'row',alignItems:'center',backgroundColor:surface,borderWidth:1,borderColor:border,borderRadius:10,paddingHorizontal:12,minHeight:52,gap:12},fieldIcon:{color:text,fontSize:20},fieldInput:{flex:1,color:text,fontSize:16,paddingVertical:13},navIcon:{fontSize:23,marginBottom:4},header:{paddingHorizontal:16,paddingVertical:12,flexDirection:'row',alignItems:'center',gap:8},headerName:{flex:1,color:text,fontSize:17,fontWeight:'800'},pill:{flexDirection:'row',alignItems:'center',backgroundColor:surface,borderRadius:24,borderWidth:1,borderColor:border,padding:3},small:{paddingHorizontal:8,paddingVertical:9,borderRadius:18},selected:{backgroundColor:'#FFCC00'},body:{padding:16,gap:16,flexGrow:1},hero:{alignItems:'center',justifyContent:'center',paddingVertical:24,gap:12},brand:{fontSize:32,fontWeight:'900',color:text},card:{backgroundColor:surface,borderWidth:1,borderColor:border,borderRadius:16,padding:14,gap:12},text:{color:text,fontSize:15},title:{color:text,fontSize:18,fontWeight:'800'},muted:{color:muted,fontSize:13,lineHeight:19},input:{backgroundColor:bg,color:text,borderWidth:1,borderColor:border,borderRadius:10,padding:14,fontSize:16},password:{flexDirection:'row',alignItems:'center',gap:10},primary:{backgroundColor:'#FFCC00',borderRadius:10,padding:14,alignItems:'center'},primaryText:{color:'#171C2C',fontWeight:'800'},secondary:{borderWidth:1,borderColor:border,borderRadius:10,padding:14,alignItems:'center'},secondaryText:{color:text,fontWeight:'700'},identity:{flexDirection:'row',gap:12,alignItems:'center'},avatar:{width:52,height:52,borderRadius:14,backgroundColor:surface},initial:{alignItems:'center',justifyContent:'center'},metrics:{flexDirection:'row',gap:6},nav:{flexDirection:'row',backgroundColor:surface,borderTopWidth:1,borderColor:border},navItem:{flex:1,alignItems:'center',paddingVertical:18},overlay:{flex:1,justifyContent:'center',padding:24,backgroundColor:'#0009'},qr:{width:220,height:220,alignSelf:'center',backgroundColor:'#fff',borderRadius:8}
+ screen:{flex:1,backgroundColor:bg,paddingTop:Platform.OS==='android'?(StatusBar.currentHeight||24):0},tripOverlay:{flex:1,justifyContent:'flex-end',backgroundColor:'#0009'},tripSheet:{backgroundColor:surface,borderTopLeftRadius:24,borderTopRightRadius:24,overflow:'hidden',paddingBottom:24},tripBanner:{backgroundColor:'#FFCC00',padding:20,alignItems:'center'},tripInner:{padding:16,gap:9},timer:{backgroundColor:'#FFCC00',padding:8,borderRadius:8},line:{flexDirection:'row',alignItems:'center',gap:10},metric:{flex:1,padding:10,gap:6,minHeight:116},metricIcon:{fontSize:21,color:text},link:{color:dark?'#FFCC00':'#946300',fontWeight:'700'},headerLogo:{width:24,height:24,borderRadius:5},brandLogo:{width:150,height:150},tagline:{color:text,fontSize:15,textAlign:'center',maxWidth:250,lineHeight:21},loginForm:{gap:14,paddingHorizontal:4},field:{flexDirection:'row',alignItems:'center',backgroundColor:surface,borderWidth:1,borderColor:border,borderRadius:10,paddingHorizontal:12,minHeight:52,gap:12},fieldIcon:{color:text,fontSize:20},fieldInput:{flex:1,color:text,fontSize:16,paddingVertical:13},navIcon:{fontSize:23,marginBottom:4},header:{paddingHorizontal:16,paddingVertical:12,flexDirection:'row',alignItems:'center',gap:8},headerName:{flex:1,color:text,fontSize:17,fontWeight:'800'},pill:{flexDirection:'row',alignItems:'center',backgroundColor:surface,borderRadius:24,borderWidth:1,borderColor:border,padding:3},small:{paddingHorizontal:6,paddingVertical:8,borderRadius:18},selected:{backgroundColor:'#FFCC00'},body:{padding:16,gap:16,flexGrow:1},hero:{alignItems:'center',justifyContent:'center',paddingVertical:24,gap:12},brand:{fontSize:32,fontWeight:'900',color:text},card:{backgroundColor:surface,borderWidth:1,borderColor:border,borderRadius:16,padding:14,gap:12},text:{color:text,fontSize:15},title:{color:text,fontSize:18,fontWeight:'800'},muted:{color:muted,fontSize:13,lineHeight:19},input:{backgroundColor:bg,color:text,borderWidth:1,borderColor:border,borderRadius:10,padding:14,fontSize:16},password:{flexDirection:'row',alignItems:'center',gap:10},primary:{backgroundColor:'#FFCC00',borderRadius:10,padding:14,alignItems:'center'},primaryText:{color:'#171C2C',fontWeight:'800'},secondary:{borderWidth:1,borderColor:border,borderRadius:10,padding:14,alignItems:'center'},secondaryText:{color:text,fontWeight:'700'},identity:{flexDirection:'row',gap:12,alignItems:'center'},avatar:{width:44,height:44,borderRadius:14,backgroundColor:surface},initial:{alignItems:'center',justifyContent:'center'},metrics:{flexDirection:'row',gap:6},nav:{flexDirection:'row',backgroundColor:surface,borderTopWidth:1,borderColor:border},navItem:{flex:1,alignItems:'center',paddingVertical:18},overlay:{flex:1,justifyContent:'center',padding:24,backgroundColor:'#0009'},qr:{width:220,height:220,alignSelf:'center',backgroundColor:'#fff',borderRadius:8}
  })
 }
 
