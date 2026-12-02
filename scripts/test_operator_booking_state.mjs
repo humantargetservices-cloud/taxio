@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { alertPresentation, classifyBooking, isActionableRescue, routeOpenedAlert, secondsRemaining } from '../apps/operator/src/utils/bookingState.ts'
 import { isProductionTarget, liveActionsEnabled } from '../apps/operator/src/utils/environment.ts'
 
@@ -32,6 +33,29 @@ test('production hosts are refused', () => {
   assert.equal(isProductionTarget('https://amigo.taxio.be'), true)
   assert.equal(isProductionTarget('https://staging.taxio.be'), false)
   assert.equal(liveActionsEnabled(), false)
+})
+
+test('the operator client does not embed a production connection URL', () => {
+  const forbidden = ['https://taxio.be', 'https://www.taxio.be', 'https://gdiamipqrhxbmrcsnqdk.supabase.co']
+  const root = fileURLToPath(new URL('../apps/operator', import.meta.url))
+  const files = []
+  const walk = (dir) => {
+    for (const name of readdirSync(dir)) {
+      if (name === 'node_modules' || name === 'android' || name === 'ios') continue
+      const path = dir + '/' + name
+      if (statSync(path).isDirectory()) walk(path)
+      else if (/\.(tsx?|jsx?|json)$/.test(name)) files.push(path)
+    }
+  }
+  walk(root)
+  const hits = []
+  for (const path of files) {
+    const text = readFileSync(path, 'utf8')
+    for (const value of forbidden) {
+      if (text.includes(value)) hits.push(path.slice(root.length + 1) + ' contains ' + value)
+    }
+  }
+  assert.deepEqual(hits, [])
 })
 
 test('an opened alert refetches into the current offer and never accepts an expired one', () => {

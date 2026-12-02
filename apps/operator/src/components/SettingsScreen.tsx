@@ -3,7 +3,7 @@ import React, { useState } from 'react'
 import { Linking, Pressable, Text, View } from 'react-native'
 import type { Locale } from '../i18n/strings'
 import { usePrefs } from '../prefs'
-import { legalUrl } from '../utils/environment'
+import { canOpenPublicUrl, legalUrl } from '../utils/environment'
 import { IconBell, IconBuilding, IconGlobe, IconInfo, IconLogout, IconMoon } from './icons'
 
 const LOCALES: Locale[] = ['en', 'fr', 'nl']
@@ -89,7 +89,7 @@ export function SettingsScreen({
           </View>
         ) : null}
 
-        <Pressable accessibilityRole="button" accessibilityLabel={t.support} onPress={() => { void Linking.openURL(legalUrl('/contact')) }} style={[row, rowBorder]}>
+        <Pressable accessibilityRole="button" accessibilityLabel={t.support} onPress={() => { const url = legalUrl('/contact'); if (canOpenPublicUrl(url)) void Linking.openURL(url) }} style={[row, rowBorder]}>
           <IconInfo />
           <Text style={[label, { color: colors.text }]}>{t.support}</Text>
         </Pressable>
@@ -120,7 +120,7 @@ export function SettingsScreen({
 
 function Link({ label, url }: { label: string; url: string }) {
   return (
-    <Pressable accessibilityRole="link" accessibilityLabel={label} onPress={() => { void Linking.openURL(url) }}>
+    <Pressable accessibilityRole="link" accessibilityLabel={label} onPress={() => { if (canOpenPublicUrl(url)) void Linking.openURL(url) }}>
       <Text style={{ color: '#FFCC00', fontWeight: '700' }}>{label}</Text>
     </Pressable>
   )

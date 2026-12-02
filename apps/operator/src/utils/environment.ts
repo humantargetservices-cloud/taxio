@@ -55,18 +55,23 @@ export function bookingHost(): string | null {
   return null
 }
 
-/** Same origin the operator build is allowed to call. Production hosts stay blocked. */
+/** Same origin the operator build is allowed to call. No production fallback is embedded. */
 export function publicSiteOrigin(): string {
-  const base = apiBaseUrl().replace(/\/$/, '')
-  return base || 'https://taxio.be'
+  return apiBaseUrl()
 }
 
 export function registrationUrl(): string {
-  return publicSiteOrigin() + '/register'
+  const origin = publicSiteOrigin()
+  return origin ? origin + '/register' : ''
 }
 
 export function legalUrl(path: '/privacy' | '/terms' | '/company-terms' | '/contact'): string {
-  return publicSiteOrigin() + path
+  const origin = publicSiteOrigin()
+  return origin ? origin + path : ''
+}
+
+export function canOpenPublicUrl(url: string): boolean {
+  return url.startsWith('https://') && !isProductionTarget(url)
 }
 
 /**

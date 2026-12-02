@@ -6,7 +6,7 @@ import { LoginScreen } from './src/components/LoginScreen'
 import { PrefsProvider, usePrefs } from './src/prefs'
 import { ensureOfferChannel, registerOperatorForPush, revokeOperatorPush, sendStagingTestPush } from './src/pushRegistration'
 import { Workspace, type DriverBooking } from './src/screens/Workspace'
-import { registrationUrl } from './src/utils/environment'
+import { canOpenPublicUrl, registrationUrl } from './src/utils/environment'
 
 function DriverApp() {
   const { t, mode, colors } = usePrefs()
@@ -100,7 +100,10 @@ function DriverApp() {
       onEmail={setEmail}
       onPassword={setPassword}
       onLogin={() => { void signIn() }}
-      onRegister={() => { void Linking.openURL(registrationUrl()) }}
+      onRegister={() => {
+        const url = registrationUrl()
+        if (canOpenPublicUrl(url)) void Linking.openURL(url)
+      }}
     />
   )
 }
