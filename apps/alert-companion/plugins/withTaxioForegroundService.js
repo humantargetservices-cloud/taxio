@@ -227,9 +227,8 @@ class TaxioAlertService : Service() {
   }
 
   private fun buildNotification(title: String, body: String, deepLink: String): android.app.Notification {
-    val tapIntent = Intent(this, TaxioOpenPwaActivity::class.java).apply {
-      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-      putExtra("deep_link", deepLink)
+    val tapIntent = packageManager.getLaunchIntentForPackage(packageName)!!.apply {
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
     }
     val tapPendingIntent = PendingIntent.getActivity(
       this,
@@ -244,7 +243,7 @@ class TaxioAlertService : Service() {
       .setContentText(body)
       .setStyle(NotificationCompat.BigTextStyle().bigText(body))
       .setPriority(NotificationCompat.PRIORITY_MAX)
-      .setCategory(NotificationCompat.CATEGORY_ALARM)
+      .setCategory(NotificationCompat.CATEGORY_EVENT)
       .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
       .setOngoing(true)
       .setAutoCancel(false)
