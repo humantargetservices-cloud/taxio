@@ -58,6 +58,77 @@ export function isActionableRescue(status: string, expiresAt: string | null | un
   return ms != null && ms > nowMs
 }
 
+export type AcceptedRescueView = {
+  rescueRequestId: string
+  bookingRequestId: string | null
+  phase: 'waiting' | 'confirmed'
+  pickup: string | null
+  dropoff: string | null
+  whenIso: string | null
+  fareText: string
+}
+
+type RescueVisibilityRow = {
+  status?: string | null
+  company_id?: string | null
+  rescue_request_id?: string | null
+  rescue?: {
+    status?: string | null
+    accepted_by_company_id?: string | null
+    passenger_confirm_status?: string | null
+    passenger_confirm_deadline_at?: string | null
+    booking_request_id?: string | null
+    preview_pickup_label?: string | null
+    preview_dropoff_label?: string | null
+    preview_ride_datetime?: string | null
+    preview_estimated_price?: string | null
+  } | null
+}
+
+/** Accepted rescues that belong on the Active trip screen. Passenger contact is never copied. */
+export function visibleAcceptedRescues(rows: RescueVisibilityRow[], companyId: string, nowMs: number): AcceptedRescueView[] {
+  const seen = new Set<string>()
+  const trips: AcceptedRescueView[] = []
+  for (const row of rows) {
+    if (String(row.status || '').toUpperCase() !== 'ACCEPTED') continue
+    const rescue = row.rescue
+    if (!rescue || String(rescue.status || '').toUpperCase() !== 'ACCEPTED') continue
+    if (rescue.accepted_by_company_id !== companyId) continue
+    if (row.company_id && row.company_id !== companyId) continue
+    const id = String(row.rescue_request_id || '')
+    if (!id || seen.has(id)) continue
+    const confirm = String(rescue.passenger_confirm_status || '').toUpperCase()
+    if (confirm === 'EXPIRED' || confirm === 'CANCELLED_BY_PASSENGER') continue
+    if (confirm === 'WAITING_PASSENGER_CONFIRMATION' || confirm === '') {
+      const deadline = deadlineMs(rescue.passenger_confirm_deadline_at)
+      if (deadline != null && deadline <= nowMs) continue
+      seen.add(id)
+      trips.push({
+        rescueRequestId: String(row.rescue_request_id || id),
+        bookingRequestId: rescue.booking_request_id || null,
+        phase: 'waiting',
+        pickup: rescue.preview_pickup_label || null,
+        dropoff: rescue.preview_dropoff_label || null,
+        whenIso: rescue.preview_ride_datetime || null,
+        fareText: rescueFareLabel(rescue.preview_estimated_price),
+      })
+      continue
+    }
+    if (confirm !== 'CONFIRMED') continue
+    seen.add(id)
+    trips.push({
+      rescueRequestId: String(row.rescue_request_id || id),
+      bookingRequestId: rescue.booking_request_id || null,
+      phase: 'confirmed',
+      pickup: rescue.preview_pickup_label || null,
+      dropoff: rescue.preview_dropoff_label || null,
+      whenIso: rescue.preview_ride_datetime || null,
+      fareText: rescueFareLabel(rescue.preview_estimated_price),
+    })
+  }
+  return trips
+}
+
 export type AlertPresentation = 'test' | 'offer' | 'other'
 
 /** A test alert never opens the acceptance screen, even if a booking id is attached. */
@@ -97,6 +168,7 @@ export type DeskBooking = BookingLike & {
   booking_reference?: string | null
   customer_name?: string | null
   estimated_price_eur?: number | null
+  price_currency?: string | null
   driver_pickup_status?: string | null
   completion_confirmation_status?: string | null
   created_at?: string | null
@@ -286,6 +358,29 @@ export function pageOf<T>(rows: T[], page: number, size = 20): { rows: T[]; hasM
 export function euro(amount: number | null): string {
   if (amount == null || Number.isNaN(amount)) return 'Unavailable'
   return '€' + amount.toFixed(2)
+}
+
+/** € only for EUR. Another currency code is left as that code. */
+export function fareLabel(amount: number | null | undefined, currency?: string | null): string {
+  if (amount == null || Number.isNaN(Number(amount))) return 'Unavailable'
+  const code = String(currency || 'EUR').trim().toUpperCase() || 'EUR'
+  const formatted = Number(amount).toFixed(2)
+  if (code === 'EUR') return '€' + formatted
+  return formatted + ' ' + code
+}
+
+/**
+ * Rescue stores a text snapshot. A mis-encoded euro sign is shown as €.
+ * A different currency code in the snapshot is not rewritten as euro.
+ */
+export function rescueFareLabel(preview?: string | null): string {
+  const raw = String(preview || '').trim()
+  if (!raw) return 'Fare estimate unavailable'
+  let text = raw.replace(/â‚¬/g, '€').replace(/\u00e2\u20ac/g, '€')
+  const code = text.match(/\b([A-Z]{3})\b/)
+  if (code && code[1] !== 'EUR') return text
+  text = text.replace(/\bEUR\b/g, '€').replace(/\s+€/g, '€').replace(/€\s+/g, '€')
+  return text
 }
 
 export function shortPlace(address?: string | null): string {

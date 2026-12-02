@@ -1,43 +1,75 @@
+import * as Clipboard from 'expo-clipboard'
 import React, { useEffect } from 'react'
-import { BackHandler, Share, Text, TouchableOpacity, View } from 'react-native'
+import { BackHandler, Modal, Pressable, Share, Text, View } from 'react-native'
 import QRCode from 'react-native-qrcode-svg'
-import { theme } from '../theme/theme'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { usePrefs } from '../prefs'
+import { IconCopy, IconShare } from './icons'
 
 export function QrSheet({
   visible,
   companyName,
-  url,
+  pageUrl,
+  qrUrl,
+  shareUrl,
   onClose,
+  onCopied,
 }: {
   visible: boolean
   companyName: string
-  url: string | null
+  pageUrl: string | null
+  qrUrl: string | null
+  shareUrl: string | null
   onClose: () => void
+  onCopied: (message: string) => void
 }) {
+  const { colors, t } = usePrefs()
+  const insets = useSafeAreaInsets()
   useEffect(() => {
     if (!visible) return
     const sub = BackHandler.addEventListener('hardwareBackPress', () => { onClose(); return true })
     return () => sub.remove()
   }, [visible, onClose])
 
-  if (!visible) return null
+  async function copy() {
+    if (!pageUrl) { onCopied(t.linkMissing); return }
+    await Clipboard.setStringAsync(pageUrl)
+    onCopied(t.copied)
+  }
+
+  function share() {
+    const message = shareUrl || pageUrl
+    if (!message) { onCopied(t.linkMissing); return }
+    void Share.share({ message, url: message }).catch(() => onCopied(message))
+  }
+
   return (
-    <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(4,8,16,0.72)', justifyContent: 'center', padding: 18, zIndex: 20 }}>
-      <View style={{ backgroundColor: theme.card, borderRadius: 22, padding: 18, gap: 14 }}>
-        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
-          <Text style={{ color: theme.text, fontSize: 18, fontWeight: '800', flex: 1 }}>Scan to book with {companyName}</Text>
-          <TouchableOpacity accessibilityRole="button" accessibilityLabel="Close booking QR" onPress={onClose} style={{ backgroundColor: '#243049', borderRadius: 12, paddingHorizontal: 14, paddingVertical: 8 }}>
-            <Text style={{ color: theme.text, fontWeight: '700' }}>Close</Text>
-          </TouchableOpacity>
-        </View>
-        {url ? (
-          <View style={{ width: 212, height: 212, backgroundColor: '#fff', borderRadius: 12, alignSelf: 'center', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
-            <QRCode value={url} size={180} />
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose} statusBarTranslucent>
+      <View style={{ flex: 1, backgroundColor: colors.overlay, justifyContent: 'center', padding: 22, paddingTop: insets.top + 12, paddingBottom: insets.bottom + 12 }}>
+        <View style={{ backgroundColor: colors.sheet, borderRadius: 20, borderWidth: 1, borderColor: colors.cardBorder, padding: 18, gap: 14 }}>
+          <Text style={{ color: colors.text, fontSize: 20, fontWeight: '800' }}>{t.shareTitle}</Text>
+          <Text style={{ color: colors.muted, lineHeight: 20 }}>{t.shareBody.replace('{name}', companyName)}</Text>
+          {qrUrl ? (
+            <View style={{ alignSelf: 'center', backgroundColor: '#FFFFFF', borderRadius: 12, padding: 12 }}>
+              <QRCode value={qrUrl} size={196} />
+            </View>
+          ) : <Text style={{ color: colors.muted }}>{t.linkMissing}</Text>}
+          {pageUrl ? <Text style={{ color: '#FFCC00', textAlign: 'center' }}>{pageUrl}</Text> : null}
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <Pressable accessibilityRole="button" accessibilityLabel={t.copyLink} onPress={() => { void copy() }} style={{ flex: 1, minHeight: 46, borderRadius: 12, borderWidth: 1, borderColor: colors.cardBorder, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
+              <IconCopy color={colors.text} />
+              <Text style={{ color: colors.text, fontWeight: '700' }}>{t.copyLink}</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel={t.share} onPress={share} style={{ flex: 1, minHeight: 46, borderRadius: 12, backgroundColor: '#FFCC00', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
+              <IconShare color="#0B1323" />
+              <Text style={{ color: '#0B1323', fontWeight: '800' }}>{t.share}</Text>
+            </Pressable>
           </View>
-        ) : <Text style={{ color: theme.muted }}>A booking QR is available only for an isolated staging company address.</Text>}
-        {url ? <Text style={{ color: theme.muted }}>{url}</Text> : null}
-        {url ? <TouchableOpacity accessibilityRole="button" accessibilityLabel="Copy booking link" onPress={() => Share.share({ message: url })} style={{ backgroundColor: theme.gold, borderRadius: 14, minHeight: 52, alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: theme.goldText, fontWeight: '900' }}>Copy booking link</Text></TouchableOpacity> : null}
+          <Pressable accessibilityRole="button" accessibilityLabel={t.close} onPress={onClose} style={{ minHeight: 44, alignItems: 'center', justifyContent: 'center' }}>
+            <Text style={{ color: colors.muted, fontWeight: '700' }}>{t.close}</Text>
+          </Pressable>
+        </View>
       </View>
-    </View>
+    </Modal>
   )
 }

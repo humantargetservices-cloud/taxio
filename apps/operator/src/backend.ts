@@ -50,13 +50,14 @@ export type CompanyBooking = {
   driver_pickup_status?: string | null
   completion_confirmation_status?: string | null
   estimated_price_eur?: number | null
+  price_currency?: string | null
   car_type?: string | null
   service_type?: string | null
   customer_phone?: string | null
 }
 export async function readCompanyBookings(companyId: string): Promise<CompanyBooking[]> {
   if (!operatorDb) throw Error('Integration is not configured')
-  const shared='id,booking_reference,pickup_address,dropoff_address,status,ride_datetime,decision_deadline_at,created_at,customer_name,completed_at,driver_pickup_status,completion_confirmation_status,estimated_price_eur,car_type,service_type'
+  const shared='id,booking_reference,pickup_address,dropoff_address,status,ride_datetime,decision_deadline_at,created_at,customer_name,completed_at,driver_pickup_status,completion_confirmation_status,estimated_price_eur,price_currency,car_type,service_type'
   const acceptedColumns=shared+',customer_phone'
   // Fetch accepted and new records independently: a busy company's history
   // must not push an active booking beyond a single global LIMIT 100.
@@ -121,11 +122,11 @@ export async function readClaimedRescues(companyId: string): Promise<ClaimedResc
   return (data || []) as ClaimedRescue[]
 }
 
-export type RescueOffer = { id:string; rescue_request_id:string; expires_at:string|null; status:string; rescue?: {id:string;status:string;preview_pickup_label:string|null;preview_dropoff_label:string|null;preview_ride_datetime:string|null;preview_estimated_price?:string|null} | null }
+export type RescueOffer = { id:string; rescue_request_id:string; company_id?:string|null; expires_at:string|null; status:string; rescue?: {id:string;status:string;accepted_by_company_id?:string|null;passenger_confirm_status?:string|null;passenger_confirm_deadline_at?:string|null;booking_request_id?:string|null;preview_pickup_label:string|null;preview_dropoff_label:string|null;preview_ride_datetime:string|null;preview_estimated_price?:string|null} | null }
 export async function readCompanyRescueOffers(companyId:string):Promise<RescueOffer[]> {
   if(!operatorDb) throw Error('Integration not configured')
   const {data,error}=await operatorDb.from('rescue_opportunities')
-    .select('id,rescue_request_id,expires_at,status,rescue:rescue_requests(id,status,preview_pickup_label,preview_dropoff_label,preview_ride_datetime,preview_estimated_price)')
+    .select('id,rescue_request_id,company_id,expires_at,status,rescue:rescue_requests(id,status,accepted_by_company_id,passenger_confirm_status,passenger_confirm_deadline_at,booking_request_id,preview_pickup_label,preview_dropoff_label,preview_ride_datetime,preview_estimated_price)')
     .eq('company_id',companyId).order('created_at',{ascending:false}).limit(30)
   if(error) throw Error('Rescue offers unavailable or permission denied')
   return (data||[]).map((row:any)=>({...row,rescue:Array.isArray(row.rescue)?row.rescue[0]||null:row.rescue})) as RescueOffer[]

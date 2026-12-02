@@ -6,9 +6,19 @@ export type OperatorAction =
   | { action: 'accept_booking'; companyId: string; bookingRequestId: string }
   | { action: 'decline'; companyId: string; bookingRequestId: string }
   | { action: 'accept'; companyId: string; rescueRequestId: string }
+  | { action: 'winner_details'; companyId: string; rescueRequestId: string }
   | { action: 'mark_on_way' | 'mark_arrived' | 'complete_trip'; companyId: string; bookingRequestId?: string; rescueRequestId?: string }
 
-export type OperatorActionResult = { ok: boolean; code?: string; error?: string }
+export type OperatorActionResult = {
+  ok: boolean
+  code?: string
+  error?: string
+  driverPickupStatus?: string | null
+  passengerName?: string | null
+  passengerPhone?: string | null
+  pickup?: string | null
+  dropoff?: string | null
+}
 
 /** Off unless an isolated staging API is configured and the explicit flag is set. Production hosts are refused. */
 const ACTIONS_ENABLED = liveActionsEnabled()
@@ -44,7 +54,17 @@ export async function sendOperatorAction(
       response = await post(refreshed.data.session.access_token)
     }
     const result = await response.json().catch(() => ({}))
-    return { ok: response.ok && result.ok === true, code: result.code, error: result.error || (!response.ok ? 'Request failed' : undefined) }
+    const booking = result.booking && typeof result.booking === 'object' ? result.booking : null
+    return {
+      ok: response.ok && result.ok === true,
+      code: result.code,
+      error: result.error || (!response.ok ? 'Request failed' : undefined),
+      driverPickupStatus: booking ? booking.driver_pickup_status ?? null : null,
+      passengerName: booking ? booking.customer_name ?? null : null,
+      passengerPhone: booking ? booking.customer_phone ?? null : null,
+      pickup: booking ? booking.pickup_address ?? null : null,
+      dropoff: booking ? booking.dropoff_address ?? null : null,
+    }
   } catch {
     return { ok: false, code: 'NETWORK_ERROR', error: 'Unable to reach TAXIO. Check connection and refresh trip status before retrying.' }
   }

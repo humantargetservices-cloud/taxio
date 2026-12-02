@@ -54,3 +54,33 @@ export function bookingHost(): string | null {
   if (host === 'staging.taxio.be' || host.endsWith('.staging.taxio.be')) return 'staging.taxio.be'
   return null
 }
+
+/** Same origin the operator build is allowed to call. Production hosts stay blocked. */
+export function publicSiteOrigin(): string {
+  const base = apiBaseUrl().replace(/\/$/, '')
+  return base || 'https://taxio.be'
+}
+
+export function registrationUrl(): string {
+  return publicSiteOrigin() + '/register'
+}
+
+export function legalUrl(path: '/privacy' | '/terms' | '/company-terms' | '/contact'): string {
+  return publicSiteOrigin() + path
+}
+
+/**
+ * Company booking links used by the website.
+ * The visible page is the public booking host. The QR and share actions use the
+ * existing /r/:slug tracking redirect so scans and shares stay in company analytics.
+ */
+export function companyBookingLinks(slug?: string | null): { page: string | null; qr: string | null; share: string | null } {
+  const normalized = String(slug || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '')
+  const host = bookingHost()
+  if (!host || normalized.length < 2) return { page: null, qr: null, share: null }
+  return {
+    page: `https://${normalized}.${host}`,
+    qr: `https://www.${host}/r/${normalized}?src=qr`,
+    share: `https://www.${host}/r/${normalized}?src=share`,
+  }
+}

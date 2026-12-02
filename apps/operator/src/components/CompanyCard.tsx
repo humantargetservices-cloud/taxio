@@ -1,19 +1,23 @@
 import React from 'react'
 import { Text, TouchableOpacity, View } from 'react-native'
 import { theme } from '../theme/theme'
-import { IconQr, IconSettings, IconShare } from './icons'
+import { IconMenu, IconQr, IconShare } from './icons'
 
-export function BrandBar({ onSettings, hidden }: { onSettings: () => void; hidden?: boolean }) {
+export function BrandBar({ onSettings, onMenu, hidden }: { onSettings: () => void; onMenu?: () => void; hidden?: boolean }) {
   return (
-    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 18, paddingVertical: 14, gap: 8 }}>
-      <Text style={{ color: theme.gold, fontWeight: '700', letterSpacing: 2, fontSize: 14 }}>
-        TAXIO <Text style={{ color: theme.muted, fontSize: 12, letterSpacing: 0, fontWeight: '400' }}>/ DRIVER</Text>
-      </Text>
-      {hidden ? <View style={{ width: 44, height: 44 }} /> : (
-        <TouchableOpacity accessibilityRole="button" accessibilityLabel="Language, appearance and help" onPress={onSettings} style={iconBtn}>
-          <IconSettings />
+    <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingTop: 8, paddingBottom: 6 }}>
+      {hidden ? <View style={{ width: 42, height: 42 }} /> : (
+        <TouchableOpacity accessibilityRole="button" accessibilityLabel="Menu" onPress={onMenu || onSettings} style={menuBtn}>
+          <IconMenu />
         </TouchableOpacity>
       )}
+      <View style={{ flex: 1, alignItems: 'center' }}>
+        <Text>
+          <Text style={{ color: theme.gold, fontWeight: '800', letterSpacing: 1.1, fontSize: 16 }}>TAXIO</Text>
+          <Text style={{ color: theme.muted, fontWeight: '600', fontSize: 13 }}> / DRIVER</Text>
+        </Text>
+      </View>
+      <View style={{ width: 42, height: 42 }} />
     </View>
   )
 }
@@ -37,29 +41,33 @@ export function CompanyCard({
   onQr: () => void
   onShare: () => void
 }) {
+  const offline = /offline/i.test(statusText)
+  const label = statusText.replace(/^[●○]\s*/, '')
   return (
-    <View style={{ backgroundColor: theme.company, borderRadius: 18, padding: 16, marginHorizontal: 14 }}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+    <View style={{ backgroundColor: theme.company, borderRadius: 18, padding: 16, marginHorizontal: 14, borderWidth: 1, borderColor: theme.cardBorder }}>
+      <View style={{ flexDirection: 'row', gap: 12 }}>
         <View style={{ flex: 1 }}>
-          <Text style={{ color: theme.text, fontSize: 19, fontWeight: '700' }}>{name}</Text>
-          {slogan ? <Text style={{ color: theme.gold, fontStyle: 'italic', fontSize: 12, marginTop: 3, marginBottom: 7 }}>{slogan}</Text> : null}
+          <Text style={{ color: theme.text, fontSize: 22, fontWeight: '800' }}>{name}</Text>
+          {slogan ? <Text style={{ color: theme.gold, fontStyle: 'italic', fontSize: 13, marginTop: 4 }}>{slogan}</Text> : null}
+          {vatNumber ? <Text style={{ color: theme.muted, fontSize: 12, marginTop: 10 }}>BTW: {vatNumber}</Text> : null}
+          {phone ? <Text style={{ color: theme.muted, fontSize: 12, marginTop: 2 }}>{phone}</Text> : null}
         </View>
-        <Text style={{ color: theme.ok, fontSize: 12 }}>{statusText}</Text>
-      </View>
-      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginTop: 4 }}>
-        <View style={{ flex: 1 }}>
-          {vatNumber ? <Text style={{ color: theme.muted, fontSize: 12 }}>BTW: {vatNumber}</Text> : null}
-          {phone ? <Text style={{ color: theme.muted, fontSize: 12 }}>{phone}</Text> : null}
-        </View>
-        {hideActions ? null : (
-          <View style={{ flexDirection: 'row', gap: 7 }}>
-            <TouchableOpacity accessibilityRole="button" accessibilityLabel="Show company booking QR code" onPress={onQr} style={iconBtn}><IconQr size={19} /></TouchableOpacity>
-            <TouchableOpacity accessibilityRole="button" accessibilityLabel="Share company booking link" onPress={onShare} style={iconBtn}><IconShare size={19} /></TouchableOpacity>
+        <View style={{ alignItems: 'flex-end', justifyContent: 'space-between' }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: offline ? '#8B97A8' : theme.ok }} />
+            <Text style={{ color: offline ? theme.muted : theme.ok, fontSize: 13, fontWeight: '700' }}>{label}</Text>
           </View>
-        )}
+          {hideActions ? null : (
+            <View style={{ flexDirection: 'row', gap: 8, marginTop: 16 }}>
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel="Show company booking QR code" onPress={onQr} style={iconBtn}><IconQr size={18} /></TouchableOpacity>
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel="Share company booking link" onPress={onShare} style={iconBtn}><IconShare size={18} /></TouchableOpacity>
+            </View>
+          )}
+        </View>
       </View>
     </View>
   )
 }
 
-const iconBtn = { width: 44, height: 44, borderRadius: 12, borderWidth: 1, borderColor: '#334155', backgroundColor: theme.iconBg, alignItems: 'center' as const, justifyContent: 'center' as const, padding: 10 }
+const menuBtn = { width: 42, height: 42, alignItems: 'center' as const, justifyContent: 'center' as const }
+const iconBtn = { width: 40, height: 40, borderRadius: 12, backgroundColor: theme.iconBg, alignItems: 'center' as const, justifyContent: 'center' as const }

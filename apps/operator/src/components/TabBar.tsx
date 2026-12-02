@@ -1,28 +1,29 @@
 import React from 'react'
-import { Text, TouchableOpacity, View } from 'react-native'
-import { theme } from '../theme/theme'
-import { IconAccount, IconEuro, IconHome, IconTrips } from './icons'
+import { Pressable, Text, View } from 'react-native'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { usePrefs } from '../prefs'
+import { IconHome, IconSettings, IconTrips } from './icons'
 
-export type DriverTab = 'home' | 'trips' | 'earnings' | 'account'
-
-const ITEMS: { id: DriverTab; label: string; Icon: typeof IconHome }[] = [
-  { id: 'home', label: 'Home', Icon: IconHome },
-  { id: 'trips', label: 'Trips', Icon: IconTrips },
-  { id: 'earnings', label: 'Earnings', Icon: IconEuro },
-  { id: 'account', label: 'Account', Icon: IconAccount },
-]
+export type DriverTab = 'home' | 'trips' | 'settings'
 
 export function TabBar({ tab, onChange }: { tab: DriverTab; onChange: (tab: DriverTab) => void }) {
+  const { colors, t } = usePrefs()
+  const insets = useSafeAreaInsets()
+  const items: { id: DriverTab; label: string; Icon: typeof IconHome }[] = [
+    { id: 'home', label: t.home, Icon: IconHome },
+    { id: 'trips', label: t.trips, Icon: IconTrips },
+    { id: 'settings', label: t.settings, Icon: IconSettings },
+  ]
   return (
-    <View style={{ flexDirection: 'row', backgroundColor: theme.tab, borderTopWidth: 1, borderTopColor: '#27374e', paddingHorizontal: 7, paddingVertical: 10 }}>
-      {ITEMS.map(item => {
+    <View style={{ flexDirection: 'row', backgroundColor: colors.tab, borderTopWidth: 1, borderTopColor: colors.line, paddingTop: 6, paddingBottom: Math.max(insets.bottom, 8) }}>
+      {items.map(item => {
         const active = tab === item.id
-        const color = active ? theme.gold : theme.faint
+        const color = active ? '#FFCC00' : colors.faint
         return (
-          <TouchableOpacity key={item.id} accessibilityRole="button" accessibilityLabel={item.label} onPress={() => onChange(item.id)} style={{ flex: 1, alignItems: 'center', minHeight: 52, justifyContent: 'center', gap: 4 }}>
-            <item.Icon color={color} size={19} />
-            <Text style={{ color, fontWeight: '400', fontSize: 11 }}>{item.label}</Text>
-          </TouchableOpacity>
+          <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={item.label} onPress={() => onChange(item.id)} style={{ flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 48, gap: 3 }}>
+            <item.Icon color={color} size={20} />
+            <Text style={{ color, fontSize: 11, fontWeight: active ? '700' : '500' }}>{item.label}</Text>
+          </Pressable>
         )
       })}
     </View>

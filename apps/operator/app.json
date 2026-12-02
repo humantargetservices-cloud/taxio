@@ -3,14 +3,26 @@
     "name": "TAXIO Operator",
     "slug": "taxio-platform",
     "scheme": "taxiooperator",
-    "version": "0.5.1",
+    "version": "1.0.0",
     "orientation": "portrait",
+    "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0B1323"
+    },
     "android": {
       "package": "be.taxio.operator",
+      "versionCode": 10,
       "googleServicesFile": "./google-services.json",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#0B1323"
+      },
       "permissions": [
-        "POST_NOTIFICATIONS"
+        "POST_NOTIFICATIONS",
+        "VIBRATE"
       ]
     },
     "ios": {

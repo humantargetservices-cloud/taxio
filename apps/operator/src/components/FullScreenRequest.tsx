@@ -1,55 +1,51 @@
 import React, { useEffect } from 'react'
-import { BackHandler, Modal, Text, TouchableOpacity, View } from 'react-native'
+import { BackHandler, Modal, Pressable, Text, View } from 'react-native'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { secondsRemaining } from '../utils/bookingState'
-import { theme } from '../theme/theme'
-import { BrandBar, CompanyCard } from './CompanyCard'
+import { usePrefs } from '../prefs'
+import { IconBell, IconPin } from './icons'
 
+function clock(seconds: number | null): string {
+  if (seconds == null) return '--:--'
+  const mins = Math.floor(seconds / 60)
+  const rest = seconds % 60
+  return String(mins).padStart(2, '0') + ':' + String(rest).padStart(2, '0')
+}
+
+/** Incoming offer as a bottom sheet. Back does not dismiss it; Decline does. */
 export function FullScreenRequest({
   visible,
-  title,
+  kind,
   pickup,
   dropoff,
   whenText,
   fareText,
-  fareNote,
-  passenger,
   deadline,
   now,
   busy,
   error,
-  acceptLabel,
   actionsEnabled,
   onAccept,
-  companyName,
-  slogan,
-  vatNumber,
-  phone,
-  availability,
+  onDecline,
 }: {
   visible: boolean
-  title: string
+  kind: string
   pickup?: string | null
   dropoff?: string | null
-  whenText: string
+  whenText?: string | null
   fareText: string
-  fareNote?: string
-  passenger?: string | null
   deadline?: string | null
   now: number
   busy: boolean
   error?: string
-  acceptLabel: string
   actionsEnabled: boolean
   onAccept: () => void
-  companyName?: string
-  slogan?: string | null
-  vatNumber?: string | null
-  phone?: string | null
-  availability?: string | null
+  onDecline?: () => void
 }) {
+  const { t } = usePrefs()
+  const insets = useSafeAreaInsets()
   const seconds = secondsRemaining(deadline, now)
   const expired = !visible || seconds == null || seconds <= 0
-  const width = seconds == null ? 0 : Math.max(0, Math.min(100, (seconds / 45) * 100))
 
   useEffect(() => {
     if (!visible) return
@@ -58,41 +54,42 @@ export function FullScreenRequest({
   }, [visible])
 
   return (
-    <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" onRequestClose={() => {}}>
-      <View style={{ flex: 1, backgroundColor: theme.bg, paddingTop: 18 }}>
-        <BrandBar hidden onSettings={() => {}} />
-        {companyName ? <CompanyCard name={companyName} slogan={slogan} vatNumber={vatNumber} phone={phone} statusText={availability === 'offline' ? '○ Offline' : '● Online'} hideActions onQr={() => {}} onShare={() => {}} /> : null}
-        <View style={{ flex: 1, paddingHorizontal: 20, paddingTop: 22, paddingBottom: 16, justifyContent: 'space-between' }}>
-          <View style={{ gap: 10 }}>
-            <Text style={{ color: theme.gold, fontWeight: '800', letterSpacing: 1.1, fontSize: 13 }}>{title}</Text>
-            <Text style={{ color: theme.text, fontSize: 32, fontWeight: '900', lineHeight: 38 }}>{expired ? 'This request expired' : 'A passenger needs a ride'}</Text>
-            <Text style={{ color: theme.gold, fontSize: 40, fontWeight: '900' }}>{fareText}</Text>
-            {fareNote ? <Text style={{ color: theme.faint }}>{fareNote}</Text> : null}
-            <View style={{ borderLeftWidth: 3, borderLeftColor: theme.gold, paddingLeft: 12, gap: 6, marginTop: 8 }}>
-              <Text style={{ color: theme.faint, fontSize: 12, fontWeight: '800', letterSpacing: 0.6 }}>PICKUP</Text>
-              <Text style={{ color: theme.text, fontSize: 18, fontWeight: '700' }}>{pickup || 'Pickup not set'}</Text>
-              <Text style={{ color: theme.faint, fontSize: 12, fontWeight: '800', letterSpacing: 0.6, marginTop: 6 }}>DESTINATION</Text>
-              <Text style={{ color: theme.text, fontSize: 18, fontWeight: '700' }}>{dropoff || 'Destination not set'}</Text>
-            </View>
-            <View style={{ backgroundColor: theme.card, borderRadius: 16, padding: 14, marginTop: 8, gap: 4 }}>
-              <Text style={{ color: theme.faint, fontSize: 12, fontWeight: '800', letterSpacing: 0.6 }}>PICKUP TIME</Text>
-              <Text style={{ color: theme.gold, fontSize: 20, fontWeight: '800' }}>{whenText}</Text>
-              {passenger ? <Text style={{ color: theme.muted }}>Passenger · {passenger}</Text> : null}
-            </View>
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={() => {}} statusBarTranslucent>
+      <View style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(2, 6, 16, 0.45)' }}>
+        <View style={{ backgroundColor: '#0B1323', borderTopLeftRadius: 22, borderTopRightRadius: 22, overflow: 'hidden', paddingBottom: Math.max(insets.bottom, 14) }}>
+          <View style={{ backgroundColor: '#FFCC00', minHeight: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
+            <IconBell color="#0B1323" size={18} />
+            <Text style={{ color: '#0B1323', fontWeight: '800', fontSize: 16 }}>{t.incomingTrip}</Text>
           </View>
-          <View style={{ gap: 12 }}>
-            {error ? <Text style={{ color: theme.danger }}>{error}</Text> : null}
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-              <Text style={{ color: theme.muted }}>Time to accept</Text>
-              <Text style={{ color: theme.text, fontWeight: '800' }}>{seconds == null ? '—' : seconds + 's'}</Text>
+          <View style={{ paddingHorizontal: 18, paddingTop: 16, gap: 12 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 16 }}>{kind}</Text>
+              <View style={{ backgroundColor: '#1E293B', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 4 }}>
+                <Text style={{ color: '#FFCC00', fontWeight: '800' }}>{expired ? '00:00' : clock(seconds)}</Text>
+              </View>
             </View>
-            <View style={{ height: 6, borderRadius: 4, backgroundColor: '#2a3548', overflow: 'hidden' }}>
-              <View style={{ width: `${width}%`, height: 6, backgroundColor: theme.gold }} />
+            <Line label={t.pickup} value={pickup || t.addressMissing} />
+            <Line label={t.destination} value={dropoff || t.addressMissing} />
+            {whenText ? (
+              <View>
+                <Text style={kicker}>{t.scheduled}</Text>
+                <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>{whenText}</Text>
+              </View>
+            ) : null}
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+              <Text style={kicker}>{t.estimatedFare}</Text>
+              <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 18 }}>{fareText}</Text>
             </View>
-            {expired ? <Text style={{ color: theme.muted }}>This offer can no longer be accepted.</Text> : (
-              <TouchableOpacity accessibilityRole="button" accessibilityLabel={acceptLabel} disabled={busy || !actionsEnabled} onPress={onAccept} style={{ backgroundColor: theme.gold, borderRadius: 16, minHeight: 56, alignItems: 'center', justifyContent: 'center', opacity: busy || !actionsEnabled ? 0.55 : 1 }}>
-                <Text style={{ color: theme.goldText, fontWeight: '900', fontSize: 18 }}>{busy ? 'Sending…' : acceptLabel}</Text>
-              </TouchableOpacity>
+            {error ? <Text style={{ color: '#FCA5A5' }}>{error}</Text> : null}
+            {expired ? <Text style={{ color: '#94A3B8' }}>{t.expired}</Text> : (
+              <View style={{ flexDirection: 'row', gap: 10, marginTop: 4 }}>
+                <Pressable accessibilityRole="button" accessibilityLabel={t.decline} disabled={busy || !onDecline} onPress={onDecline} style={{ flex: 1, minHeight: 50, borderRadius: 12, borderWidth: 1, borderColor: '#334155', alignItems: 'center', justifyContent: 'center' }}>
+                  <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>{t.decline}</Text>
+                </Pressable>
+                <Pressable accessibilityRole="button" accessibilityLabel={t.acceptTrip} disabled={busy || !actionsEnabled} onPress={onAccept} style={{ flex: 1.4, minHeight: 50, borderRadius: 12, backgroundColor: '#FFCC00', alignItems: 'center', justifyContent: 'center', opacity: busy || !actionsEnabled ? 0.6 : 1 }}>
+                  <Text style={{ color: '#0B1323', fontWeight: '800' }}>{busy ? t.sending : t.acceptTrip}</Text>
+                </Pressable>
+              </View>
             )}
           </View>
         </View>
@@ -100,3 +97,17 @@ export function FullScreenRequest({
     </Modal>
   )
 }
+
+function Line({ label, value }: { label: string; value: string }) {
+  return (
+    <View style={{ gap: 3 }}>
+      <Text style={kicker}>{label}</Text>
+      <View style={{ flexDirection: 'row', gap: 8 }}>
+        <IconPin color="#FFCC00" />
+        <Text style={{ color: '#FFFFFF', fontWeight: '700', flex: 1 }}>{value}</Text>
+      </View>
+    </View>
+  )
+}
+
+const kicker = { color: '#94A3B8', fontSize: 11, fontWeight: '700' as const, letterSpacing: 0.4 }
