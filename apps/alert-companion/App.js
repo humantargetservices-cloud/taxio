@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Image,
@@ -8,19 +8,19 @@ import {
   RefreshControl,
   AppState,
   StatusBar,
-  Platform,
-  SafeAreaView,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native'
+import { SafeAreaView } from 'react-native-safe-area-context'
 import * as Linking from 'expo-linking'
 import * as SecureStore from 'expo-secure-store'
 import { assertSupabaseConfigured } from './src/supabase'
 import {
   registerNativeDevice,
   sendNativeTestAlert,
+  silenceNativeOffer,
   unregisterNativeDevice,
 } from './src/deviceRegistration'
 import { TAXIO_API_ORIGIN } from './src/config'
@@ -51,6 +51,7 @@ export default function App() {
   const [incoming,setIncoming]=useState(null)
   const [clock,setClock]=useState(Date.now())
   const [decisionBusy,setDecisionBusy]=useState(false)
+  const decisionLock=useRef(false)
   const [dismissed,setDismissed]=useState(null)
   const [decisionError,setDecisionError]=useState('')
   const [tripData,setTripData]=useState(null)
@@ -120,9 +121,11 @@ export default function App() {
   },[company?.id,session?.access_token,supabase,dismissed])
   useEffect(()=>{const timer=setInterval(()=>setClock(Date.now()),500);return()=>clearInterval(timer)},[])
   const decide=async(accept)=>{
-    if(!incoming||decisionBusy||incoming.deadline<=Date.now())return
+    if(!incoming||decisionLock.current||incoming.deadline<=Date.now())return
     const trip=incoming
+    silenceNativeOffer(trip)
     if(!accept&&trip.kind==='rescue'){setDismissed(trip.key);setIncoming(null);return}
+    decisionLock.current=true
     setDecisionBusy(true);setDecisionError('')
     try{
       const payload={action:trip.kind==='rescue'?'accept':accept?'accept_booking':'decline',companyId:company.id,...(trip.kind==='rescue'?{rescueRequestId:trip.id}:{bookingRequestId:trip.id})}
@@ -142,7 +145,7 @@ export default function App() {
       setStatus(accept?t('Request accepted','Demande acceptée','Aanvraag geaccepteerd'):t('Request declined','Demande refusée','Aanvraag geweigerd'))
       refresh()
     }catch(e){setDecisionError(e.message)}
-    finally{setDecisionBusy(false)}
+    finally{decisionLock.current=false;setDecisionBusy(false)}
   }
   const availability=profile?.availability_status||null
   const changeAvailability=async()=>{
@@ -281,7 +284,7 @@ export default function App() {
     compact={compact} dark={dark} locale={locale}
     onSelect={id=>{setAcceptedBooking(id?{id,companyId:company.id,userId:session.user.id}:null);if(id)setTab('trips')}}
     onComplete={refresh} t={t} button={button} styles={styles} apiOrigin={TAXIO_API_ORIGIN}/>
-  return <SafeAreaView style={styles.screen}><StatusBar barStyle={dark?'light-content':'dark-content'}/>{header}
+  return <SafeAreaView edges={['top','left','right']} style={styles.screen}><StatusBar barStyle={dark?'light-content':'dark-content'}/>{header}
     <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled" refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh}/>}>
       {tab==='home'&&<><View style={styles.card}><View style={styles.line}><View style={{flex:1}}><Text style={styles.title}>{availability==='available'&&<Text style={styles.link}>● </Text>}{availability==='available'?t('Online','En ligne','Online'):availability==='busy'?t('Busy','Occupé','Bezet'):availability==='offline'?t('Offline','Hors ligne','Offline'):t('Loading availability','Chargement','Laden')}</Text><Text style={styles.muted}>{connected&&availability==='available'?t('Ready to receive trip requests','Prêt à recevoir les courses','Klaar voor ritaanvragen'):connected?t('Alerts connected','Alertes connectées','Meldingen verbonden'):t('Alerts not connected','Alertes non connectées','Meldingen niet verbonden')}</Text></View><Switch accessibilityLabel={t('Company availability','Disponibilité','Beschikbaarheid')} value={availability==='available'} disabled={!availability||changingAvailability} onValueChange={changeAvailability} trackColor={{true:'#FFCC00'}} thumbColor="#FFFFFF"/></View></View>
       {bookingView(true)}
@@ -327,7 +330,7 @@ export default function App() {
       </>}
       {dataError&&session&&<Text style={styles.muted}>{dataError}</Text>}{busy&&<ActivityIndicator color="#FFC107"/>}{status&&(!session||!connected||tab==='settings')&&<Text style={styles.muted}>{status}</Text>}{decisionError&&session&&<Text style={styles.muted}>{decisionError}</Text>}
     </ScrollView>
-    {session&&<View style={styles.nav}>{[['home',t('Home','Accueil','Home')],['trips',t('Trips','Courses','Ritten')],['mypage',t('My page','Ma page','Mijn pagina')],['settings',t('Account','Compte','Account')]].map(([id,label])=><TouchableOpacity key={id} onPress={()=>setTab(id)} accessibilityRole="tab" accessibilityState={{selected:tab===id}} style={styles.navItem}><OutlineIcon name={id} size={21} color={tab===id?styles.link.color:styles.muted.color}/><Text style={[styles.navLabel,tab===id&&{color:dark?'#FFCC00':'#946300',fontWeight:'800'}]}>{label}</Text></TouchableOpacity>)}</View>}
+    {session&&<SafeAreaView edges={['bottom']} style={styles.nav}>{[['home',t('Home','Accueil','Home')],['trips',t('Trips','Courses','Ritten')],['mypage',t('My page','Ma page','Mijn pagina')],['settings',t('Account','Compte','Account')]].map(([id,label])=><TouchableOpacity key={id} onPress={()=>setTab(id)} accessibilityRole="tab" accessibilityState={{selected:tab===id}} style={styles.navItem}><OutlineIcon name={id} size={21} color={tab===id?styles.link.color:styles.muted.color}/><Text style={[styles.navLabel,tab===id&&{color:dark?'#FFCC00':'#946300',fontWeight:'800'}]}>{label}</Text></TouchableOpacity>)}</SafeAreaView>}
     <Modal visible={!!session&&!!incoming&&incoming.key!==dismissed&&incoming.deadline>clock} transparent animationType="slide" onRequestClose={()=>{}}><View style={styles.tripOverlay}><View style={styles.tripSheet}><View style={styles.tripBanner}><View style={{width:32,height:4,borderRadius:4,backgroundColor:'#fff'}}/><Text style={[styles.primaryText,{fontSize:20}]}>{t('Incoming trip','Course entrante','Nieuwe rit')}</Text></View><View style={styles.tripInner}><View style={styles.line}><Text style={[styles.title,{flex:1}]}>{incoming?.kind==='rescue'?'Rescue':t('New booking','Nouvelle réservation','Nieuwe boeking')}</Text><View style={styles.timer}><Text style={styles.primaryText}>{String(Math.floor(Math.max(0,Math.ceil(((incoming?.deadline||0)-clock)/1000))/60)).padStart(2,'0')}:{String(Math.max(0,Math.ceil(((incoming?.deadline||0)-clock)/1000))%60).padStart(2,'0')}</Text></View></View><View style={styles.routeCard}><View style={styles.line}><OutlineIcon name="pickup" color={styles.link.color} size={19}/><View style={{flex:1}}><Text style={styles.muted}>{t('Pickup','Départ','Ophalen')}</Text><Text style={styles.text}>{incoming?.pickup||'—'}</Text></View></View><View style={styles.line}><OutlineIcon name="pin" color={dark?'#FFA4A8':'#A83137'} size={19}/><View style={{flex:1}}><Text style={styles.muted}>{t('Destination','Destination','Bestemming')}</Text><Text style={styles.text}>{incoming?.dropoff||'—'}</Text></View></View></View>{incoming?.when&&<Text style={styles.muted}>{new Date(incoming.when).toLocaleString()}</Text>}<View style={styles.line}><Text style={[styles.text,{flex:1}]}>{t('Estimated fare','Tarif estimé','Geschatte prijs')}</Text><Text style={styles.title}>{incoming?.price||'—'}</Text></View>{decisionError&&<Text style={styles.text}>{decisionError}</Text>}<View style={styles.line}><View style={{flex:1}}>{button(incoming?.kind==='rescue'?t('Dismiss','Ignorer','Sluiten'):t('Decline','Refuser','Weigeren'),()=>decide(false),true,decisionBusy)}</View><View style={{flex:1.4}}>{button(t('Accept trip','Accepter','Accepteren'),()=>decide(true),false,decisionBusy)}</View></View></View></View></View></Modal>
   </SafeAreaView>
 }
@@ -335,13 +338,13 @@ export default function App() {
 function makeStyles(dark) {
  const bg=dark?'#0B1323':'#F5F6F8', surface=dark?'#1E293B':'#FFFFFF', text=dark?'#FFFFFF':'#172033', muted=dark?'#AAB5C6':'#526174', border=dark?'#334155':'#D4DAE4'
  return StyleSheet.create({
- screen:{flex:1,backgroundColor:bg,paddingTop:Platform.OS==='android'?(StatusBar.currentHeight||24):0},tripOverlay:{flex:1,justifyContent:'flex-end',backgroundColor:'#0009'},tripSheet:{backgroundColor:surface,borderTopLeftRadius:24,borderTopRightRadius:24,overflow:'hidden',paddingBottom:24},tripBanner:{backgroundColor:'#FFCC00',padding:18,alignItems:'center',gap:8},tripInner:{padding:16,gap:9},timer:{backgroundColor:'#FFCC00',padding:8,borderRadius:8},line:{flexDirection:'row',alignItems:'center',gap:10},flex:{flex:1,minWidth:0},
+ screen:{flex:1,backgroundColor:bg},tripOverlay:{flex:1,justifyContent:'flex-end',backgroundColor:'#0009'},tripSheet:{backgroundColor:surface,borderTopLeftRadius:24,borderTopRightRadius:24,overflow:'hidden',paddingBottom:24},tripBanner:{backgroundColor:'#FFCC00',padding:18,alignItems:'center',gap:8},tripInner:{padding:16,gap:9},timer:{backgroundColor:'#FFCC00',padding:8,borderRadius:8},line:{flexDirection:'row',alignItems:'center',gap:10},flex:{flex:1,minWidth:0},
  strong:{fontWeight:'700'},pageTitle:{fontSize:25,lineHeight:31,letterSpacing:-.35},section:{color:muted,fontSize:13,fontWeight:'700',marginTop:4},
  historyCard:{padding:14,gap:9},historyDate:{gap:10,flexDirection:'row',alignItems:'center',paddingTop:9,borderTopWidth:1,borderTopColor:border},
  accountIdentity:{flexDirection:'row',alignItems:'center',gap:12,padding:14},
  accountLogo:{width:46,height:46,borderRadius:12},iconTile:{width:35,height:35,borderRadius:9,backgroundColor:bg,alignItems:'center',justifyContent:'center'},
  danger:{color:dark?'#FFA4A8':'#A83137'},empty:{alignItems:'center',padding:20},
- navLabel:{fontSize:12,color:muted,textAlign:'center'},settingsCard:{backgroundColor:surface,borderRadius:12,borderWidth:1,borderColor:border,overflow:'hidden'},settingRow:{flexDirection:'row',alignItems:'center',gap:12,padding:13,minHeight:58,borderBottomWidth:StyleSheet.hairlineWidth,borderBottomColor:border},routeCard:{backgroundColor:bg,borderRadius:12,padding:12,gap:14},metric:{flex:1,padding:10,gap:6,minHeight:112},metricIcon:{fontSize:21,color:text},link:{color:dark?'#FFCC00':'#946300',fontWeight:'700'},headerLogo:{width:28,height:28,borderRadius:7},brandLogo:{width:150,height:150},tagline:{color:text,fontSize:15,textAlign:'center',maxWidth:250,lineHeight:21},loginForm:{gap:14,paddingHorizontal:4},field:{flexDirection:'row',alignItems:'center',backgroundColor:surface,borderWidth:1,borderColor:border,borderRadius:10,paddingHorizontal:12,minHeight:52,gap:12},fieldIcon:{color:text,fontSize:20},fieldInput:{flex:1,color:text,fontSize:16,paddingVertical:13},navIcon:{fontSize:23,marginBottom:4},header:{paddingHorizontal:16,paddingVertical:12,flexDirection:'row',alignItems:'center',gap:8},headerName:{flex:1,color:text,fontSize:17,fontWeight:'800'},pill:{flexDirection:'row',alignItems:'center',backgroundColor:surface,borderRadius:24,borderWidth:1,borderColor:border,padding:3},small:{paddingHorizontal:6,paddingVertical:8,borderRadius:18},selected:{backgroundColor:'#FFCC00'},body:{padding:16,gap:12,flexGrow:1},hero:{alignItems:'center',justifyContent:'center',paddingVertical:24,gap:12},brand:{fontSize:32,fontWeight:'900',color:text},card:{backgroundColor:surface,borderWidth:1,borderColor:border,borderRadius:12,padding:12,gap:8},text:{color:text,fontSize:15},title:{color:text,fontSize:18,fontWeight:'800'},muted:{color:muted,fontSize:13,lineHeight:19},input:{backgroundColor:bg,color:text,borderWidth:1,borderColor:border,borderRadius:10,padding:14,fontSize:16},password:{flexDirection:'row',alignItems:'center',gap:10},primary:{backgroundColor:'#FFCC00',borderRadius:12,padding:14,minHeight:48,alignItems:'center',justifyContent:'center'},primaryText:{color:'#171C2C',fontWeight:'800'},secondary:{borderWidth:1,borderColor:border,borderRadius:12,padding:14,minHeight:48,alignItems:'center',justifyContent:'center'},secondaryText:{color:text,fontWeight:'700'},identity:{flexDirection:'row',gap:12,alignItems:'center'},avatar:{width:44,height:44,borderRadius:14,backgroundColor:surface},initial:{alignItems:'center',justifyContent:'center'},metrics:{flexDirection:'row',gap:6},nav:{flexDirection:'row',backgroundColor:bg,borderTopWidth:1,borderColor:border},companyPlaceholder:{width:28,height:28,borderRadius:7,backgroundColor:surface,alignItems:'center',justifyContent:'center'},navItem:{flex:1,gap:5,alignItems:'center',paddingVertical:12},overlay:{flex:1,justifyContent:'center',padding:24,backgroundColor:'#0009'},qr:{width:220,height:220,alignSelf:'center',backgroundColor:'#fff',borderRadius:8}
+ navLabel:{fontSize:12,color:muted,textAlign:'center'},settingsCard:{backgroundColor:surface,borderRadius:12,borderWidth:1,borderColor:border,overflow:'hidden'},settingRow:{flexDirection:'row',alignItems:'center',gap:12,padding:13,minHeight:58,borderBottomWidth:StyleSheet.hairlineWidth,borderBottomColor:border},routeCard:{backgroundColor:bg,borderRadius:12,padding:12,gap:14},metric:{flex:1,padding:10,gap:6,minHeight:112},metricIcon:{fontSize:21,color:text},link:{color:dark?'#FFCC00':'#946300',fontWeight:'700'},headerLogo:{width:28,height:28,borderRadius:7},brandLogo:{width:150,height:150},tagline:{color:text,fontSize:15,textAlign:'center',maxWidth:250,lineHeight:21},loginForm:{gap:14,paddingHorizontal:4},field:{flexDirection:'row',alignItems:'center',backgroundColor:surface,borderWidth:1,borderColor:border,borderRadius:10,paddingHorizontal:12,minHeight:52,gap:12},fieldIcon:{color:text,fontSize:20},fieldInput:{flex:1,color:text,fontSize:16,paddingVertical:13},navIcon:{fontSize:23,marginBottom:4},header:{paddingHorizontal:16,paddingVertical:12,flexDirection:'row',alignItems:'center',gap:8},headerName:{flex:1,color:text,fontSize:17,fontWeight:'800'},pill:{flexDirection:'row',alignItems:'center',backgroundColor:surface,borderRadius:24,borderWidth:1,borderColor:border,padding:3},small:{paddingHorizontal:6,paddingVertical:8,borderRadius:18},selected:{backgroundColor:'#FFCC00'},body:{padding:16,gap:12,flexGrow:1},hero:{alignItems:'center',justifyContent:'center',paddingVertical:24,gap:12},brand:{fontSize:32,fontWeight:'900',color:text},card:{backgroundColor:surface,borderWidth:1,borderColor:border,borderRadius:12,padding:12,gap:8},text:{color:text,fontSize:15},title:{color:text,fontSize:18,fontWeight:'800'},muted:{color:muted,fontSize:13,lineHeight:19},input:{backgroundColor:bg,color:text,borderWidth:1,borderColor:border,borderRadius:10,padding:14,fontSize:16},password:{flexDirection:'row',alignItems:'center',gap:10},primary:{backgroundColor:'#FFCC00',borderRadius:12,padding:14,minHeight:48,alignItems:'center',justifyContent:'center'},primaryText:{color:'#171C2C',fontWeight:'800'},secondary:{borderWidth:1,borderColor:border,borderRadius:12,padding:14,minHeight:48,alignItems:'center',justifyContent:'center'},secondaryText:{color:text,fontWeight:'700'},identity:{flexDirection:'row',gap:12,alignItems:'center'},avatar:{width:44,height:44,borderRadius:14,backgroundColor:surface},initial:{alignItems:'center',justifyContent:'center'},metrics:{flexDirection:'row',gap:6},nav:{paddingBottom:8,flexDirection:'row',backgroundColor:bg,borderTopWidth:1,borderColor:border},companyPlaceholder:{width:28,height:28,borderRadius:7,backgroundColor:surface,alignItems:'center',justifyContent:'center'},navItem:{flex:1,gap:5,alignItems:'center',paddingVertical:12},overlay:{flex:1,justifyContent:'center',padding:24,backgroundColor:'#0009'},qr:{width:220,height:220,alignSelf:'center',backgroundColor:'#fff',borderRadius:8}
  })
 }
 

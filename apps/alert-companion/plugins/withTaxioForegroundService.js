@@ -9,6 +9,33 @@ const WORKMANAGER_R8_RULES = `
 `.trim()
 
 const KOTLIN_FILES = {
+  'TaxioAlertGate.kt': `package be.taxio.operator
+
+// Both push and the watch fallback deliver the same ride; silence only that ride
+// on this phone until its original offer window has passed.
+object TaxioAlertGate {
+  private val mutedUntil = mutableMapOf<String, Long>()
+
+  fun tripKey(bookingId: String, rescueRequestId: String): String? =
+    when {
+      rescueRequestId.isNotBlank() -> "rescue:" + rescueRequestId
+      bookingId.isNotBlank() -> "booking:" + bookingId
+      else -> null
+    }
+
+  @Synchronized
+  fun mute(key: String, expiresAtMs: Long, now: Long = System.currentTimeMillis()) {
+    mutedUntil.entries.removeAll { it.value <= now }
+    // A small grace period covers stale responses already in flight.
+    mutedUntil[key] = maxOf(mutedUntil[key] ?: 0L, now + 30_000L, expiresAtMs + 5000L)
+  }
+
+  @Synchronized
+  fun isMuted(key: String?, now: Long = System.currentTimeMillis()): Boolean =
+    key != null && (mutedUntil[key] ?: 0L) > now
+}
+`,
+
   'TaxioPayload.kt': `package be.taxio.operator
 
 import android.content.Intent
@@ -101,6 +128,8 @@ class TaxioFirebaseMessagingService : FirebaseMessagingService() {
       payload.rescueOpportunityId.ifBlank { "unknown" }
     }
 
+    if (TaxioAlertGate.isMuted(TaxioAlertGate.tripKey(payload.bookingId, payload.rescueRequestId))) return
+
     Log.i(TAG, "[TAXIO-NATIVE] PUSH_RECEIVED request=" + requestId)
 
     val intent = Intent(this, TaxioAlertService::class.java)
@@ -161,9 +190,12 @@ class TaxioAlertService : Service() {
   private val handler = Handler(Looper.getMainLooper())
   private var expiryRunnable: Runnable? = null
   private var activeRequestId: String = "unknown"
+  private var activeKey: String? = null
+  private var alertStartId: Int? = null
 
   override fun onCreate() {
     super.onCreate()
+    runningService = this
     ensureChannel()
   }
 
@@ -173,21 +205,31 @@ class TaxioAlertService : Service() {
       return START_NOT_STICKY
     }
 
-    stopAlertResources()
-
     val expiresAtMs = intent.getLongExtra("expires_at_ms", 0L)
-    if (expiresAtMs <= System.currentTimeMillis()) {
-      stopSelf()
-      return START_NOT_STICKY
-    }
-
     val title = intent.getStringExtra("title") ?: "🚕 TAXIO TRIP"
     val body = intent.getStringExtra("body") ?: "Action required — open TAXIO now."
     val deepLink = intent.getStringExtra("deep_link") ?: "https://www.taxio.be/dashboard/company"
     val statusUrl = intent.getStringExtra("status_url") ?: ""
     val bookingId = intent.getStringExtra("booking_id") ?: ""
+    val rescueRequestId = intent.getStringExtra("rescue_request_id") ?: ""
     val rescueOpportunityId = intent.getStringExtra("rescue_opportunity_id") ?: ""
+    val key = TaxioAlertGate.tripKey(bookingId, rescueRequestId)
+      ?: intent.getStringExtra("watch_key")
+    if (expiresAtMs <= System.currentTimeMillis() || TaxioAlertGate.isMuted(key)) {
+      // A stale request can reach the service between the sender's check and
+      // onStartCommand. Do not interrupt a different alert already ringing.
+      if (alertStartId == null) {
+        startForeground(NOTIFICATION_ID, buildNotification("TAXIO", "", deepLink))
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+      }
+      return START_NOT_STICKY
+    }
+
+    stopAlertResources()
     activeRequestId = bookingId.ifBlank { rescueOpportunityId.ifBlank { "test" } }
+    activeKey = key
+    alertStartId = startId
 
     startForeground(
       NOTIFICATION_ID,
@@ -199,11 +241,11 @@ class TaxioAlertService : Service() {
     startVibration()
 
     val remainingMs = (expiresAtMs - System.currentTimeMillis()).coerceAtLeast(1L)
-    expiryRunnable = Runnable { finishAlert("expired") }
+    expiryRunnable = Runnable { if (alertStartId == startId) finishAlert("expired") }
     handler.postDelayed(expiryRunnable!!, remainingMs)
 
     if (statusUrl.isNotBlank()) {
-      startStatusPolling(statusUrl)
+      startStatusPolling(statusUrl, startId)
     }
 
     return START_NOT_STICKY
@@ -301,7 +343,7 @@ class TaxioAlertService : Service() {
     }
   }
 
-  private fun startStatusPolling(statusUrl: String) {
+  private fun startStatusPolling(statusUrl: String, runningStartId: Int) {
     poller = Executors.newSingleThreadScheduledExecutor()
     poller?.scheduleAtFixedRate({
       try {
@@ -316,7 +358,7 @@ class TaxioAlertService : Service() {
           val body = connection.inputStream.bufferedReader().use { it.readText() }
           val json = JSONObject(body)
           if (!json.optBoolean("active", true)) {
-            handler.post { finishAlert(json.optString("state", "inactive")) }
+            handler.post { if (alertStartId == runningStartId) finishAlert(json.optString("state", "inactive")) }
           } else {
             Log.d(TAG, "[TAXIO-NATIVE] STATUS_ACTIVE request=" + activeRequestId)
           }
@@ -331,6 +373,10 @@ class TaxioAlertService : Service() {
 
   private fun finishAlert(reason: String) {
     Log.i(TAG, "[TAXIO-NATIVE] ALERT_STOPPED request=" + activeRequestId + " reason=" + reason)
+    stopAlertResources()
+    activeKey = null
+    alertStartId = null
+    stopForeground(STOP_FOREGROUND_REMOVE)
     stopSelf()
   }
 
@@ -359,6 +405,7 @@ class TaxioAlertService : Service() {
   }
 
   override fun onDestroy() {
+    if (runningService === this) runningService = null
     stopAlertResources()
     try {
       val manager = getSystemService(NotificationManager::class.java)
@@ -374,6 +421,15 @@ class TaxioAlertService : Service() {
     private const val TAG = "TaxioNative"
     private const val CHANNEL_ID = "taxio-native-pager-v1"
     private const val NOTIFICATION_ID = 49049
+    // Service callbacks and scoped stop requests are serialized on the UI looper.
+    private var runningService: TaxioAlertService? = null
+
+    fun stopMatching(key: String, reason: String) {
+      Handler(Looper.getMainLooper()).post {
+        val service = runningService
+        if (service != null && service.activeKey == key) service.finishAlert(reason)
+      }
+    }
   }
 }
 `,
@@ -405,6 +461,7 @@ class TaxioWatchService : Service() {
   private var wakeLock: PowerManager.WakeLock? = null
   private var watchToken: String = ""
   private var activeAlertKey: String? = null
+  private var activeTripKey: String? = null
 
   override fun onCreate() {
     super.onCreate()
@@ -531,8 +588,9 @@ class TaxioWatchService : Service() {
     val key = alert.optString("key", "")
     if (key.isBlank()) return
 
-    if (key == activeAlertKey) return
-    activeAlertKey = key
+    val tripKey = TaxioAlertGate.tripKey(alert.optString("booking_id"), alert.optString("rescue_request_id")) ?: key
+    if (TaxioAlertGate.isMuted(tripKey) || key == activeAlertKey) return
+    if (alert.optLong("expires_at_ms", 0L) <= System.currentTimeMillis()) return
 
     val alertIntent = Intent(this, TaxioAlertService::class.java).apply {
       putExtra("title", alert.optString("title", "🚕 TAXIO TRIP"))
@@ -544,17 +602,21 @@ class TaxioWatchService : Service() {
       putExtra("expires_at_ms", alert.optLong("expires_at_ms", 0L))
       putExtra("deep_link", alert.optString("deep_link", "https://www.taxio.be/dashboard/company"))
       putExtra("status_url", "")
+      putExtra("watch_key", key)
     }
 
     ContextCompat.startForegroundService(this, alertIntent)
+    activeAlertKey = key
+    activeTripKey = tripKey
     Log.i(TAG, "[TAXIO-WATCH] ALERT_STARTED key=" + key)
   }
 
   private fun clearActiveAlert() {
     if (activeAlertKey == null) return
-    stopService(Intent(this, TaxioAlertService::class.java))
+    activeTripKey?.let { TaxioAlertService.stopMatching(it, "watch_inactive") }
     Log.i(TAG, "[TAXIO-WATCH] ALERT_CLEARED key=" + activeAlertKey)
     activeAlertKey = null
+    activeTripKey = null
   }
 
   override fun onDestroy() {
@@ -608,6 +670,14 @@ class TaxioPagerModule(
       putExtra("watch_token", cleaned)
     }
     ContextCompat.startForegroundService(reactContext, intent)
+  }
+
+  @ReactMethod
+  fun silenceOffer(kind: String, id: String, expiresAtMs: Double) {
+    if (id.isBlank() || !expiresAtMs.isFinite() || (kind != "booking" && kind != "rescue")) return
+    val key = kind + ":" + id
+    TaxioAlertGate.mute(key, expiresAtMs.toLong())
+    TaxioAlertService.stopMatching(key, "driver_responded")
   }
 
   @ReactMethod

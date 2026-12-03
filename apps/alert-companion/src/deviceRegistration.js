@@ -43,6 +43,13 @@ function pagerModule() {
   return mod
 }
 
+export function silenceNativeOffer({kind,id,deadline}) {
+  if (Platform.OS!=='android' || !id || !Number.isFinite(deadline)) return
+  try { pagerModule()?.silenceOffer(kind,id,deadline) } catch {
+    // Older builds and a missing bridge still have the native expiry/polling fallback.
+  }
+}
+
 export async function registerNativeDevice(accessToken) {
   const expoPushToken = await requestAlertPermissionAndToken()
   const deviceId = await installationId()
