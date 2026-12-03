@@ -2,13 +2,14 @@
   "expo": {
     "name": "TAXIO Driver",
     "slug": "taxio-platform",
-    "version": "0.2.2",
+    "version": "0.2.3",
     "orientation": "portrait",
     "scheme": "taxiooperator",
     "userInterfaceStyle": "automatic",
     "android": {
       "package": "be.taxio.operator",
-      "versionCode": 2,
+      "versionCode": 3,
+      "softwareKeyboardLayoutMode": "resize",
       "permissions": [
         "POST_NOTIFICATIONS",
         "VIBRATE",
