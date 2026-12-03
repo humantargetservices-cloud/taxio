@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useState } from 'react'
 import {
   ActivityIndicator,
   Image,
+  ImageBackground,
+  KeyboardAvoidingView,
   useWindowDimensions,
   Modal,
   ScrollView,
@@ -225,40 +227,64 @@ export default function App() {
   }
 
 
-  const name = profile?.name || company?.name || t('Company','Entreprise','Bedrijf')
+  const name = (profile?.id === company?.id ? profile?.name : null) || company?.name || t('Company','Entreprise','Bedrijf')
   const slug = String(profile?.slug || '').trim().toLowerCase().replace(/[^a-z0-9]/g,'')
   const shareUrl = slug ? TAXIO_API_ORIGIN + '/r/' + encodeURIComponent(slug) + '?src=share' : ''
   const qrUrl = slug ? TAXIO_API_ORIGIN + '/r/' + encodeURIComponent(slug) + '?src=qr' : ''
-  const logo = /^https:\/\//i.test(profile?.logo_url || '') && !logoFailed ? profile.logo_url : null
+  const companyLogo = profile?.id === company?.id ? profile?.logo_url : null
+  const logo = /^https:\/\//i.test(companyLogo || '') && !logoFailed ? companyLogo : null
   const open = path => Linking.openURL(TAXIO_API_ORIGIN + path).catch(()=>setStatus(t('Could not open link','Impossible d’ouvrir le lien','Link openen mislukt')))
-  const button = (label, action, secondary=false, disabled=false) => <TouchableOpacity accessibilityRole="button" disabled={disabled} onPress={action} style={[secondary?styles.secondary:styles.primary,disabled&&{opacity:.5}]}><Text style={secondary?styles.secondaryText:styles.primaryText}>{label}</Text></TouchableOpacity>
+  const button = (label, action, secondary=false, disabled=false) => <TouchableOpacity accessibilityRole="button" accessibilityState={{disabled}} disabled={disabled} onPress={action} style={[secondary?styles.secondary:styles.primary,disabled&&{opacity:.5}]}><Text style={secondary?styles.secondaryText:styles.primaryText}>{label}</Text></TouchableOpacity>
   const controls=<View style={styles.pill}>{['EN','FR','NL'].map(l=><TouchableOpacity key={l} onPress={()=>preference(l,dark)} style={[styles.small,lang===l&&styles.selected]}><Text style={lang===l?styles.primaryText:styles.muted}>{l}</Text></TouchableOpacity>)}<TouchableOpacity accessibilityLabel={t('Change theme','Changer le thème','Thema wijzigen')} onPress={()=>preference(lang,!dark)} style={styles.small}><Text style={styles.text}>{dark?'☾':'☀'}</Text></TouchableOpacity></View>
   const header = <View style={[styles.header,!session&&{justifyContent:'flex-end'}]}>{session&&<>{logo?<Image source={{uri:logo}} onError={()=>setLogoFailed(true)} style={styles.headerLogo}/>:<Text style={styles.metricIcon}>🚕</Text>}<Text numberOfLines={1} style={styles.headerName}>{name}</Text>{controls}</>}</View>
-  const identity = <View style={styles.identity}>{logo?<Image source={{uri:logo}} onError={()=>setLogoFailed(true)} style={styles.avatar}/>:<View style={[styles.avatar,styles.initial]}><Text style={styles.title}>{name.slice(0,2).toUpperCase()}</Text></View>}<View style={{flex:1,minWidth:0}}><Text style={styles.title}>{t('Welcome','Bienvenue','Welkom')}</Text><Text numberOfLines={2} style={styles.muted}>{name}</Text></View>{controls}</View>
   const renderTrip = row=><View key={row.id} style={[styles.card,styles.line]}><Text style={styles.metricIcon}>▤</Text><View style={{flex:1}}><Text style={styles.text} numberOfLines={2}>{row.pickup_address||'—'} → {row.dropoff_address||'—'}</Text><Text style={styles.muted}>{new Date(row.completed_at).toLocaleString(lang==='NL'?'nl-BE':lang==='FR'?'fr-BE':'en-GB')}</Text></View><Text style={styles.title}>{fare(row)==null?'—':'€'+fare(row).toFixed(2)}</Text></View>
   const setting=(icon,label,action,detail,control)=><TouchableOpacity disabled={!action} onPress={action} style={styles.settingRow}><Text style={styles.metricIcon}>{icon}</Text><View style={{flex:1}}><Text style={styles.text}>{label}</Text>{detail&&<Text style={styles.muted}>{detail}</Text>}</View>{control||<Text style={styles.muted}>›</Text>}</TouchableOpacity>
   const test = async()=>{setBusy(true);try{await sendNativeTestAlert(session.access_token);setStatus(t('Test alert requested','Alerte test demandée','Testmelding aangevraagd'))}catch(e){setStatus(e.message)}finally{setBusy(false)}}
-  return <SafeAreaView style={styles.screen}><StatusBar barStyle={dark?'light-content':'dark-content'}/>{session&&header}
-    <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled" refreshControl={session?<RefreshControl refreshing={refreshing} onRefresh={refresh}/>:undefined}>
-      {!session ? <><View style={[styles.hero,{minHeight:Math.max(230,height*.38)}]}><Image source={{uri:TAXIO_API_ORIGIN+'/taxio-logo.png'}} style={styles.brandLogo} resizeMode="contain"/></View><View style={styles.loginForm}>
-      <View style={styles.field}><Text style={styles.fieldIcon}>✉</Text><TextInput autoCapitalize="none" keyboardType="email-address" autoComplete="email" placeholderTextColor={styles.muted.color} placeholder="Email" value={email} onChangeText={setEmail} style={styles.fieldInput}/></View>
-      <View style={styles.field}><Text style={styles.fieldIcon}>⚿</Text><TextInput autoCapitalize="none" secureTextEntry={!showPassword} placeholderTextColor={styles.muted.color} placeholder={t('Password','Mot de passe','Wachtwoord')} value={password} onChangeText={setPassword} style={styles.fieldInput}/><TouchableOpacity accessibilityLabel={showPassword?'Hide password':'Show password'} onPress={()=>setShowPassword(v=>!v)} style={{padding:8}}><Text style={styles.fieldIcon}>{showPassword?'◉':'◎'}</Text></TouchableOpacity></View>
-      {button(t('Log in','Connexion','Inloggen'),login,false,busy)}
-      {button(t('Register your company','Inscrire votre entreprise','Registreer uw bedrijf'),()=>open('/register'),true)}
-      </View></>:<>
+  if (!session) return <ImageBackground source={require('./assets/login-night.jpg')} resizeMode="cover" style={loginStyles.background}>
+    <StatusBar barStyle="light-content"/>
+    <KeyboardAvoidingView behavior={Platform.OS==='ios'?'padding':undefined} style={loginStyles.keyboard}>
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={loginStyles.frame}>
+        <View style={[loginStyles.hero,{minHeight:Math.max(230,Math.min(460,height*.52))}]}>
+          <Image accessibilityLabel="TAXIO" source={require('./assets/taxio-login-mark.png')} style={loginStyles.mark} resizeMode="contain"/>
+        </View>
+        <View style={loginStyles.form}>
+          <View style={loginStyles.field}><Text style={loginStyles.icon}>✉</Text><TextInput
+            accessibilityLabel={t('Email','E-mail','E-mail')} autoCapitalize="none" autoCorrect={false} keyboardType="email-address" autoComplete="email"
+            placeholderTextColor="#C5CEDA" placeholder={t('Email','E-mail','E-mail')} value={email} onChangeText={setEmail} style={loginStyles.input}/></View>
+          <View style={loginStyles.field}><Text style={loginStyles.icon}>🔒</Text><TextInput
+            accessibilityLabel={t('Password','Mot de passe','Wachtwoord')} autoCapitalize="none" secureTextEntry={!showPassword} autoComplete="password"
+            placeholderTextColor="#C5CEDA" placeholder={t('Password','Mot de passe','Wachtwoord')} value={password} onChangeText={setPassword} style={loginStyles.input}/>
+            <TouchableOpacity accessibilityRole="button" accessibilityLabel={showPassword?t('Hide password','Masquer le mot de passe','Verberg wachtwoord'):t('Show password','Afficher le mot de passe','Toon wachtwoord')}
+              onPress={()=>setShowPassword(v=>!v)} style={loginStyles.eye}><Text style={loginStyles.icon}>{showPassword?'◉':'◎'}</Text></TouchableOpacity>
+          </View>
+          <TouchableOpacity accessibilityRole="button" disabled={busy} onPress={login} style={[loginStyles.loginButton,busy&&loginStyles.disabled]}>
+            {busy?<ActivityIndicator color="#101827"/>:<Text style={loginStyles.loginLabel}>{t('Log in','Connexion','Inloggen')}</Text>}
+          </TouchableOpacity>
+          <TouchableOpacity accessibilityRole="button" onPress={()=>open('/register')} style={loginStyles.register}>
+            <Text style={loginStyles.registerLabel}>{t('Register your company','Inscrire votre entreprise','Registreer uw bedrijf')}</Text>
+          </TouchableOpacity>
+          {!!status&&!busy&&<Text accessibilityLiveRegion="polite" style={loginStyles.status}>{status}</Text>}
+        </View>
+      </ScrollView>
+    </KeyboardAvoidingView>
+  </ImageBackground>
+  const bookingView = compact => company?.id&&session?.user?.id&&<ActiveBookings
+    key={company.id+':'+session.user.id}
+    db={supabase} companyId={company.id} token={session.access_token}
+    selectedId={!compact&&acceptedBooking?.companyId===company.id&&acceptedBooking?.userId===session.user.id?acceptedBooking.id:null}
+    compact={compact} companyHeader={header}
+    onSelect={id=>{setAcceptedBooking(id?{id,companyId:company.id,userId:session.user.id}:null);if(id)setTab('trips')}}
+    onComplete={refresh} t={t} button={button} styles={styles} apiOrigin={TAXIO_API_ORIGIN}/>
+  return <SafeAreaView style={styles.screen}><StatusBar barStyle={dark?'light-content':'dark-content'}/>{header}
+    <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled" refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh}/>}>
       {tab==='home'&&<><View style={styles.card}><View style={styles.line}><View style={{flex:1}}><Text style={styles.title}>{availability==='available'&&<Text style={styles.link}>● </Text>}{availability==='available'?t('Online','En ligne','Online'):availability==='busy'?t('Busy','Occupé','Bezet'):availability==='offline'?t('Offline','Hors ligne','Offline'):t('Loading availability','Chargement','Laden')}</Text><Text style={styles.muted}>{connected&&availability==='available'?t('Ready to receive trip requests','Prêt à recevoir les courses','Klaar voor ritaanvragen'):connected?t('Alerts connected','Alertes connectées','Meldingen verbonden'):t('Alerts not connected','Alertes non connectées','Meldingen niet verbonden')}</Text></View><Switch accessibilityLabel={t('Company availability','Disponibilité','Beschikbaarheid')} value={availability==='available'} disabled={!availability||changingAvailability} onValueChange={changeAvailability} trackColor={{true:'#FFCC00'}} thumbColor="#FFFFFF"/></View></View>
+      {bookingView(true)}
       <View style={styles.metrics}>{[[t('Today’s trips','Courses du jour','Ritten vandaag'),tripData?.todayCount,'▤'],[t('Est. trip value','Valeur estimée','Geschatte ritwaarde'),tripData?.totalLabel,'€'],[t('Rescue requests','Demandes Rescue','Rescue-aanvragen'),tripData?.rescueCount,'⊕']].map(([label,value,icon])=><View key={label} style={[styles.card,styles.metric]}><Text style={styles.metricIcon}>{icon}</Text><Text style={styles.muted}>{label}</Text><Text style={[styles.title,icon==='⊕'&&styles.link]}>{value??'—'}</Text></View>)}</View>
       <View style={styles.line}><View style={{flex:1}}>{button(t('Share QR','Partager QR','QR delen'),()=>setQr(true),false,!slug)}</View><View style={{flex:1}}>{button(availability==='available'?t('Go offline','Se déconnecter','Offline gaan'):t('Go online','Se connecter','Online gaan'),changeAvailability,true,!availability||changingAvailability)}</View></View>
       <View style={styles.line}><Text style={[styles.title,{flex:1}]}>{t('Today’s activity','Activité du jour','Activiteit vandaag')}</Text><TouchableOpacity onPress={()=>setTab('trips')}><Text style={styles.link}>{t('View all ›','Voir tout ›','Alles ›')}</Text></TouchableOpacity></View>
       {tripData?.today?.length ? renderTrip(tripData.today[0]) : <View style={styles.card}><Text style={styles.muted}>{tripData?t('No completed trips today','Aucune course terminée aujourd’hui','Geen afgeronde ritten vandaag'):t('Loading trips…','Chargement…','Ritten laden…')}</Text></View>}</>}
-      {tab==='trips'&&<>{company?.id&&session?.user?.id&&<ActiveBookings
-        key={company.id+':'+session.user.id}
-        db={supabase} companyId={company.id} token={session.access_token}
-        selectedId={acceptedBooking?.companyId===company.id&&acceptedBooking?.userId===session.user.id?acceptedBooking.id:null}
-        onSelect={id=>setAcceptedBooking(id?{id,companyId:company.id,userId:session.user.id}:null)}
-        onComplete={refresh} t={t} button={button} styles={styles} apiOrigin={TAXIO_API_ORIGIN}/>}<Text style={styles.title}>{t('Completed trips','Courses terminées','Afgeronde ritten')}</Text>{tripData?.trips?.length?tripData.trips.map(renderTrip):<View style={styles.card}><Text style={styles.muted}>{tripData?t('No completed trips found','Aucune course terminée','Geen afgeronde ritten'):t('Loading trips…','Chargement…','Ritten laden…')}</Text></View>}{button(t('Open company dashboard','Ouvrir le tableau de bord','Open bedrijfsdashboard'),()=>open('/dashboard/company'),true)}</>}
+      {tab==='trips'&&<>{bookingView(false)}<Text style={styles.title}>{t('Completed trips','Courses terminées','Afgeronde ritten')}</Text>{tripData?.trips?.length?tripData.trips.map(renderTrip):<View style={styles.card}><Text style={styles.muted}>{tripData?t('No completed trips found','Aucune course terminée','Geen afgeronde ritten'):t('Loading trips…','Chargement…','Ritten laden…')}</Text></View>}{button(t('Open company dashboard','Ouvrir le tableau de bord','Open bedrijfsdashboard'),()=>open('/dashboard/company'),true)}</>}
             {tab==='settings'&&<><Text style={styles.title}>{t('Settings','Paramètres','Instellingen')}</Text><View style={styles.settingsCard}>{setting('▣',t('Company information','Informations entreprise','Bedrijfsinformatie'),()=>open('/dashboard/company'))}{setting('◎',t('Language','Langue','Taal'),null,null,<View style={styles.pill}>{['EN','FR','NL'].map(l=><TouchableOpacity key={l} onPress={()=>preference(l,dark)} style={[styles.small,lang===l&&styles.selected]}><Text style={lang===l?styles.primaryText:styles.muted}>{l}</Text></TouchableOpacity>)}</View>)}{setting('☾',t('Dark mode','Mode sombre','Donkere modus'),null,null,<Switch value={dark} onValueChange={v=>preference(lang,v)} trackColor={{true:'#FFCC00'}} thumbColor="#fff"/>)}{setting('♧',t('Notifications','Notifications','Meldingen'),busy||!connected?null:test,t('Test trip notifications','Tester les alertes','Test ritmeldingen'))}{setting('♬',t('Support / Contact','Assistance / Contact','Support / Contact'),()=>Linking.openURL('mailto:support@taxio.be').catch(()=>{}))}{setting('ⓘ',t('About','À propos','Over'),()=>open('/'),t('TAXIO Driver · Legal & Terms','TAXIO Driver · Mentions légales','TAXIO Driver · Voorwaarden'))}{setting('↪',t('Log out','Déconnexion','Uitloggen'),busy?null:logout)}</View></>}
-      </>}
       {dataError&&session&&<Text style={styles.muted}>{dataError}</Text>}{busy&&<ActivityIndicator color="#FFC107"/>}{status&&(!session||!connected||tab==='settings')&&<Text style={styles.muted}>{status}</Text>}{decisionError&&session&&<Text style={styles.muted}>{decisionError}</Text>}
     </ScrollView>
     {session&&<View style={styles.nav}>{[['home',t('Home','Accueil','Home')],['trips',t('Trips','Courses','Ritten')],['settings',t('Settings','Paramètres','Instellingen')]].map(([id,label])=><TouchableOpacity key={id} onPress={()=>setTab(id)} style={styles.navItem}><Text style={[styles.navIcon,{color:tab===id?(dark?'#FFCC00':'#946300'):styles.text.color}]}>{({home:'⌂',trips:'▤',settings:'⚙'})[id]}</Text><Text style={[styles.text,tab===id&&{color:dark?'#FFCC00':'#946300',fontWeight:'800'}]}>{label}</Text></TouchableOpacity>)}</View>}
@@ -267,10 +293,30 @@ export default function App() {
   </SafeAreaView>
 }
 
+const loginStyles = StyleSheet.create({
+  background:{flex:1,backgroundColor:'#0B1323'},
+  keyboard:{flex:1},
+  frame:{flexGrow:1,paddingTop:Platform.OS==='android'?(StatusBar.currentHeight||24):24,paddingBottom:24},
+  hero:{alignItems:'center',paddingTop:52},
+  mark:{width:142,height:142},
+  form:{gap:10,paddingHorizontal:24,paddingTop:14,paddingBottom:20,backgroundColor:'#0B1323D9'},
+  field:{flexDirection:'row',alignItems:'center',paddingHorizontal:14,minHeight:52,borderWidth:1,
+    borderColor:'#42556A',borderRadius:13,backgroundColor:'#192639',gap:12},
+  input:{flex:1,color:'#FFFFFF',fontSize:16,paddingVertical:13},
+  icon:{fontSize:19,color:'#FFFFFF'},
+  eye:{minHeight:44,minWidth:44,alignItems:'center',justifyContent:'center',marginRight:-9},
+  loginButton:{minHeight:52,borderRadius:13,backgroundColor:'#FFCC00',alignItems:'center',justifyContent:'center',marginTop:8,padding:12},
+  loginLabel:{fontSize:17,fontWeight:'800',color:'#101827'},
+  register:{minHeight:50,borderRadius:13,borderWidth:1,borderColor:'#DBE4EF',alignItems:'center',justifyContent:'center',padding:12},
+  registerLabel:{fontSize:15,fontWeight:'700',color:'#FFFFFF',textAlign:'center'},
+  disabled:{opacity:.65},
+  status:{color:'#EBEEF4',fontSize:13,textAlign:'center'},
+})
+
 function makeStyles(dark) {
  const bg=dark?'#0B1323':'#F5F6F8', surface=dark?'#1E293B':'#FFFFFF', text=dark?'#FFFFFF':'#172033', muted=dark?'#AAB5C6':'#526174', border=dark?'#334155':'#D4DAE4'
  return StyleSheet.create({
- screen:{flex:1,backgroundColor:bg,paddingTop:Platform.OS==='android'?(StatusBar.currentHeight||24):0},tripOverlay:{flex:1,justifyContent:'flex-end',backgroundColor:'#0009'},tripSheet:{backgroundColor:surface,borderTopLeftRadius:24,borderTopRightRadius:24,overflow:'hidden',paddingBottom:24},tripBanner:{backgroundColor:'#FFCC00',padding:18,alignItems:'center',gap:8},tripInner:{padding:16,gap:9},timer:{backgroundColor:'#FFCC00',padding:8,borderRadius:8},line:{flexDirection:'row',alignItems:'center',gap:10},settingsCard:{backgroundColor:surface,borderRadius:12,borderWidth:1,borderColor:border,overflow:'hidden'},settingRow:{flexDirection:'row',alignItems:'center',gap:12,padding:13,minHeight:52,borderBottomWidth:StyleSheet.hairlineWidth,borderBottomColor:border},routeCard:{backgroundColor:bg,borderRadius:12,padding:12,gap:14},metric:{flex:1,padding:10,gap:6,minHeight:112},metricIcon:{fontSize:21,color:text},link:{color:dark?'#FFCC00':'#946300',fontWeight:'700'},headerLogo:{width:28,height:28,borderRadius:7},brandLogo:{width:150,height:150},tagline:{color:text,fontSize:15,textAlign:'center',maxWidth:250,lineHeight:21},loginForm:{gap:14,paddingHorizontal:4},field:{flexDirection:'row',alignItems:'center',backgroundColor:surface,borderWidth:1,borderColor:border,borderRadius:10,paddingHorizontal:12,minHeight:52,gap:12},fieldIcon:{color:text,fontSize:20},fieldInput:{flex:1,color:text,fontSize:16,paddingVertical:13},navIcon:{fontSize:23,marginBottom:4},header:{paddingHorizontal:16,paddingVertical:12,flexDirection:'row',alignItems:'center',gap:8},headerName:{flex:1,color:text,fontSize:17,fontWeight:'800'},pill:{flexDirection:'row',alignItems:'center',backgroundColor:surface,borderRadius:24,borderWidth:1,borderColor:border,padding:3},small:{paddingHorizontal:6,paddingVertical:8,borderRadius:18},selected:{backgroundColor:'#FFCC00'},body:{padding:16,gap:12,flexGrow:1},hero:{alignItems:'center',justifyContent:'center',paddingVertical:24,gap:12},brand:{fontSize:32,fontWeight:'900',color:text},card:{backgroundColor:surface,borderWidth:1,borderColor:border,borderRadius:12,padding:12,gap:8},text:{color:text,fontSize:15},title:{color:text,fontSize:18,fontWeight:'800'},muted:{color:muted,fontSize:13,lineHeight:19},input:{backgroundColor:bg,color:text,borderWidth:1,borderColor:border,borderRadius:10,padding:14,fontSize:16},password:{flexDirection:'row',alignItems:'center',gap:10},primary:{backgroundColor:'#FFCC00',borderRadius:10,padding:14,alignItems:'center'},primaryText:{color:'#171C2C',fontWeight:'800'},secondary:{borderWidth:1,borderColor:border,borderRadius:10,padding:14,alignItems:'center'},secondaryText:{color:text,fontWeight:'700'},identity:{flexDirection:'row',gap:12,alignItems:'center'},avatar:{width:44,height:44,borderRadius:14,backgroundColor:surface},initial:{alignItems:'center',justifyContent:'center'},metrics:{flexDirection:'row',gap:6},nav:{flexDirection:'row',backgroundColor:bg,borderTopWidth:1,borderColor:border},navItem:{flex:1,alignItems:'center',paddingVertical:12},overlay:{flex:1,justifyContent:'center',padding:24,backgroundColor:'#0009'},qr:{width:220,height:220,alignSelf:'center',backgroundColor:'#fff',borderRadius:8}
+ screen:{flex:1,backgroundColor:bg,paddingTop:Platform.OS==='android'?(StatusBar.currentHeight||24):0},tripOverlay:{flex:1,justifyContent:'flex-end',backgroundColor:'#0009'},tripSheet:{backgroundColor:surface,borderTopLeftRadius:24,borderTopRightRadius:24,overflow:'hidden',paddingBottom:24},tripBanner:{backgroundColor:'#FFCC00',padding:18,alignItems:'center',gap:8},tripInner:{padding:16,gap:9},timer:{backgroundColor:'#FFCC00',padding:8,borderRadius:8},line:{flexDirection:'row',alignItems:'center',gap:10},settingsCard:{backgroundColor:surface,borderRadius:12,borderWidth:1,borderColor:border,overflow:'hidden'},settingRow:{flexDirection:'row',alignItems:'center',gap:12,padding:13,minHeight:52,borderBottomWidth:StyleSheet.hairlineWidth,borderBottomColor:border},routeCard:{backgroundColor:bg,borderRadius:12,padding:12,gap:14},metric:{flex:1,padding:10,gap:6,minHeight:112},metricIcon:{fontSize:21,color:text},link:{color:dark?'#FFCC00':'#946300',fontWeight:'700'},headerLogo:{width:28,height:28,borderRadius:7},brandLogo:{width:150,height:150},tagline:{color:text,fontSize:15,textAlign:'center',maxWidth:250,lineHeight:21},loginForm:{gap:14,paddingHorizontal:4},field:{flexDirection:'row',alignItems:'center',backgroundColor:surface,borderWidth:1,borderColor:border,borderRadius:10,paddingHorizontal:12,minHeight:52,gap:12},fieldIcon:{color:text,fontSize:20},fieldInput:{flex:1,color:text,fontSize:16,paddingVertical:13},navIcon:{fontSize:23,marginBottom:4},header:{paddingHorizontal:16,paddingVertical:12,flexDirection:'row',alignItems:'center',gap:8},headerName:{flex:1,color:text,fontSize:17,fontWeight:'800'},pill:{flexDirection:'row',alignItems:'center',backgroundColor:surface,borderRadius:24,borderWidth:1,borderColor:border,padding:3},small:{paddingHorizontal:6,paddingVertical:8,borderRadius:18},selected:{backgroundColor:'#FFCC00'},body:{padding:16,gap:12,flexGrow:1},hero:{alignItems:'center',justifyContent:'center',paddingVertical:24,gap:12},brand:{fontSize:32,fontWeight:'900',color:text},card:{backgroundColor:surface,borderWidth:1,borderColor:border,borderRadius:12,padding:12,gap:8},text:{color:text,fontSize:15},title:{color:text,fontSize:18,fontWeight:'800'},muted:{color:muted,fontSize:13,lineHeight:19},input:{backgroundColor:bg,color:text,borderWidth:1,borderColor:border,borderRadius:10,padding:14,fontSize:16},password:{flexDirection:'row',alignItems:'center',gap:10},primary:{backgroundColor:'#FFCC00',borderRadius:12,padding:14,minHeight:48,alignItems:'center',justifyContent:'center'},primaryText:{color:'#171C2C',fontWeight:'800'},secondary:{borderWidth:1,borderColor:border,borderRadius:12,padding:14,minHeight:48,alignItems:'center',justifyContent:'center'},secondaryText:{color:text,fontWeight:'700'},identity:{flexDirection:'row',gap:12,alignItems:'center'},avatar:{width:44,height:44,borderRadius:14,backgroundColor:surface},initial:{alignItems:'center',justifyContent:'center'},metrics:{flexDirection:'row',gap:6},nav:{flexDirection:'row',backgroundColor:bg,borderTopWidth:1,borderColor:border},navItem:{flex:1,alignItems:'center',paddingVertical:12},overlay:{flex:1,justifyContent:'center',padding:24,backgroundColor:'#0009'},qr:{width:220,height:220,alignSelf:'center',backgroundColor:'#fff',borderRadius:8}
  })
 }
 
