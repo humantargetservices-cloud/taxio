@@ -122,6 +122,7 @@ import com.google.firebase.messaging.RemoteMessage
 
 class TaxioFirebaseMessagingService : FirebaseMessagingService() {
   override fun onMessageReceived(remoteMessage: RemoteMessage) {
+    if (!TaxioWatchService.isEnabled(this)) return
     val payload = TaxioPayload.fromRemoteData(remoteMessage.data) ?: return
 
     val requestId = payload.bookingId.ifBlank {
@@ -215,7 +216,7 @@ class TaxioAlertService : Service() {
     val rescueOpportunityId = intent.getStringExtra("rescue_opportunity_id") ?: ""
     val key = TaxioAlertGate.tripKey(bookingId, rescueRequestId)
       ?: intent.getStringExtra("watch_key")
-    if (expiresAtMs <= System.currentTimeMillis() || TaxioAlertGate.isMuted(key)) {
+    if (!TaxioWatchService.isEnabled(this) || expiresAtMs <= System.currentTimeMillis() || TaxioAlertGate.isMuted(key)) {
       // A stale request can reach the service between the sender's check and
       // onStartCommand. Do not interrupt a different alert already ringing.
       if (alertStartId == null) {
@@ -440,6 +441,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
@@ -459,7 +461,8 @@ import java.util.concurrent.TimeUnit
 class TaxioWatchService : Service() {
   private var poller: ScheduledExecutorService? = null
   private var wakeLock: PowerManager.WakeLock? = null
-  private var watchToken: String = ""
+  @Volatile private var running = false
+  @Volatile private var watchToken: String = ""
   private var activeAlertKey: String? = null
   private var activeTripKey: String? = null
 
@@ -469,25 +472,15 @@ class TaxioWatchService : Service() {
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    val supplied = intent?.getStringExtra("watch_token")?.trim().orEmpty()
-    if (supplied.isNotBlank()) {
-      watchToken = supplied
-      getSharedPreferences(PREFS, MODE_PRIVATE)
-        .edit()
-        .putString(KEY_TOKEN, supplied)
-        .apply()
-    } else if (watchToken.isBlank()) {
-      watchToken = getSharedPreferences(PREFS, MODE_PRIVATE)
-        .getString(KEY_TOKEN, "")
-        .orEmpty()
-    }
-
-    if (watchToken.isBlank()) {
+    watchToken = readToken(this)
+    startForeground(WATCH_NOTIFICATION_ID, buildWatchNotification())
+    if (watchToken.isBlank() || !isEnabled(this)) {
+      stopForeground(STOP_FOREGROUND_REMOVE)
       stopSelf()
       return START_NOT_STICKY
     }
 
-    startForeground(WATCH_NOTIFICATION_ID, buildWatchNotification())
+    running = true
     acquireWakeLock()
     startPolling()
     Log.i(TAG, "[TAXIO-WATCH] WATCH_STARTED")
@@ -549,18 +542,37 @@ class TaxioWatchService : Service() {
   private fun startPolling() {
     if (poller != null) return
 
-    poller = Executors.newSingleThreadScheduledExecutor()
-    poller?.scheduleAtFixedRate({
+    val executor = Executors.newSingleThreadScheduledExecutor()
+    poller = executor
+    var failures = 0
+    fun schedule(delaySeconds: Long) {
+      if (!running || executor.isShutdown) return
       try {
-        pollOnce()
-      } catch (error: Exception) {
-        Log.w(TAG, "[TAXIO-WATCH] POLL_ERROR", error)
+        executor.schedule(Runnable {
+          if (running && isEnabled(this)) {
+            var ringing = false
+            try {
+              ringing = pollOnce()
+              failures = 0
+            } catch (error: Exception) {
+              failures = (failures + 1).coerceAtMost(3)
+              Log.w(TAG, "[TAXIO-WATCH] POLL_ERROR " + error.javaClass.simpleName)
+            }
+            schedule(nextPollSeconds(ringing, failures))
+          } else if (running) {
+            schedule(nextPollSeconds(false, 0))
+          }
+        }, delaySeconds, TimeUnit.SECONDS)
+      } catch (_: java.util.concurrent.RejectedExecutionException) {
+        // A pause or sign-out shut down the executor while this poll completed.
       }
-    }, 0, 3, TimeUnit.SECONDS)
+    }
+    schedule(0)
   }
 
-  private fun pollOnce() {
-    val encoded = URLEncoder.encode(watchToken, StandardCharsets.UTF_8.toString())
+  private fun pollOnce(): Boolean {
+    val polledToken = watchToken
+    val encoded = URLEncoder.encode(polledToken, StandardCharsets.UTF_8.toString())
     val url = URL("https://www.taxio.be/api/native-alert-poll?token=" + encoded)
     val connection = url.openConnection() as HttpURLConnection
     connection.requestMethod = "GET"
@@ -569,28 +581,28 @@ class TaxioWatchService : Service() {
     connection.setRequestProperty("Accept", "application/json")
     connection.setRequestProperty("Cache-Control", "no-store")
 
-    val code = connection.responseCode
-    if (code !in 200..299) {
+    val raw = try {
+      val code = connection.responseCode
+      if (code !in 200..299) throw java.io.IOException("HTTP " + code)
+      connection.inputStream.bufferedReader().use { it.readText() }
+    } finally {
       connection.disconnect()
-      return
     }
-
-    val raw = connection.inputStream.bufferedReader().use { it.readText() }
-    connection.disconnect()
 
     val root = JSONObject(raw)
+    if (!running || !isEnabled(this) || polledToken != readToken(this)) return false
     if (!root.optBoolean("active", false)) {
       clearActiveAlert()
-      return
+      return false
     }
 
-    val alert = root.optJSONObject("alert") ?: return
+    val alert = root.optJSONObject("alert") ?: return false
     val key = alert.optString("key", "")
-    if (key.isBlank()) return
+    if (key.isBlank()) return false
 
     val tripKey = TaxioAlertGate.tripKey(alert.optString("booking_id"), alert.optString("rescue_request_id")) ?: key
-    if (TaxioAlertGate.isMuted(tripKey) || key == activeAlertKey) return
-    if (alert.optLong("expires_at_ms", 0L) <= System.currentTimeMillis()) return
+    if (alert.optLong("expires_at_ms", 0L) <= System.currentTimeMillis() || TaxioAlertGate.isMuted(tripKey)) return false
+    if (key == activeAlertKey) return true
 
     val alertIntent = Intent(this, TaxioAlertService::class.java).apply {
       putExtra("title", alert.optString("title", "🚕 TAXIO TRIP"))
@@ -609,6 +621,7 @@ class TaxioWatchService : Service() {
     activeAlertKey = key
     activeTripKey = tripKey
     Log.i(TAG, "[TAXIO-WATCH] ALERT_STARTED key=" + key)
+    return true
   }
 
   private fun clearActiveAlert() {
@@ -620,6 +633,7 @@ class TaxioWatchService : Service() {
   }
 
   override fun onDestroy() {
+    running = false
     poller?.shutdownNow()
     poller = null
     clearActiveAlert()
@@ -641,6 +655,29 @@ class TaxioWatchService : Service() {
     private const val WATCH_NOTIFICATION_ID = 49048
     private const val PREFS = "taxio-watch"
     private const val KEY_TOKEN = "watch-token"
+    private const val KEY_ENABLED = "background-alerts-enabled"
+
+    fun isEnabled(context: Context): Boolean =
+      context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ENABLED, true)
+
+    fun setEnabled(context: Context, enabled: Boolean) {
+      context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_ENABLED, enabled).apply()
+    }
+
+    fun readToken(context: Context): String =
+      context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_TOKEN, "").orEmpty()
+
+    fun writeToken(context: Context, token: String?) {
+      context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_TOKEN, token).apply()
+    }
+
+    internal fun nextPollSeconds(ringing: Boolean, failures: Int): Long =
+      when (failures) {
+        0 -> if (ringing) 3L else 6L
+        1 -> 6L
+        2 -> 12L
+        else -> 24L
+      }
   }
 }
 `,
@@ -650,6 +687,7 @@ class TaxioWatchService : Service() {
 import android.content.Intent
 import androidx.core.content.ContextCompat
 import com.facebook.react.bridge.NativeModule
+import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
@@ -666,10 +704,34 @@ class TaxioPagerModule(
     val cleaned = token.trim()
     if (cleaned.isBlank()) return
 
-    val intent = Intent(reactContext, TaxioWatchService::class.java).apply {
-      putExtra("watch_token", cleaned)
+    TaxioWatchService.writeToken(reactContext, cleaned)
+    if (TaxioWatchService.isEnabled(reactContext)) resumeWatch()
+  }
+
+  private fun resumeWatch() {
+    ContextCompat.startForegroundService(reactContext, Intent(reactContext, TaxioWatchService::class.java))
+  }
+
+  @ReactMethod
+  fun getBackgroundAlertsEnabled(promise: Promise) {
+    promise.resolve(TaxioWatchService.isEnabled(reactContext))
+  }
+
+  @ReactMethod
+  fun setBackgroundAlertsEnabled(enabled: Boolean, promise: Promise) {
+    if (enabled && TaxioWatchService.readToken(reactContext).isBlank()) {
+      promise.reject("TAXIO_NO_WATCH", "Sign in again before resuming background alerts.")
+      return
     }
-    ContextCompat.startForegroundService(reactContext, intent)
+    val previous = TaxioWatchService.isEnabled(reactContext)
+    TaxioWatchService.setEnabled(reactContext, enabled)
+    try {
+      if (enabled) resumeWatch() else stopAlertServices()
+      promise.resolve(enabled)
+    } catch (error: Exception) {
+      TaxioWatchService.setEnabled(reactContext, previous)
+      promise.reject("TAXIO_WATCH", error)
+    }
   }
 
   @ReactMethod
@@ -682,10 +744,11 @@ class TaxioPagerModule(
 
   @ReactMethod
   fun stopWatch() {
-    reactContext.getSharedPreferences("taxio-watch", 0)
-      .edit()
-      .remove("watch-token")
-      .apply()
+    TaxioWatchService.writeToken(reactContext, null)
+    stopAlertServices()
+  }
+
+  private fun stopAlertServices() {
     reactContext.stopService(Intent(reactContext, TaxioWatchService::class.java))
     reactContext.stopService(Intent(reactContext, TaxioAlertService::class.java))
   }
@@ -808,9 +871,9 @@ function withTaxioNativeSources(config) {
 # TAXIO native pager services are instantiated by Android/FCM.
 -keep class be.taxio.operator.TaxioFirebaseMessagingService { *; }
 -keep class be.taxio.operator.TaxioAlertService { *; }
--keep class be.taxio.alert.TaxioWatchService { *; }
--keep class be.taxio.alert.TaxioPagerModule { *; }
--keep class be.taxio.alert.TaxioPagerPackage { *; }
+-keep class be.taxio.operator.TaxioWatchService { *; }
+-keep class be.taxio.operator.TaxioPagerModule { *; }
+-keep class be.taxio.operator.TaxioPagerPackage { *; }
 -keep class be.taxio.operator.TaxioOpenPwaActivity { *; }
 `
       }

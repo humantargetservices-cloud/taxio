@@ -50,6 +50,14 @@ export function silenceNativeOffer({kind,id,deadline}) {
   }
 }
 
+export function getBackgroundAlertsEnabled() {
+  return pagerModule().getBackgroundAlertsEnabled()
+}
+
+export function setBackgroundAlertsEnabled(enabled) {
+  return pagerModule().setBackgroundAlertsEnabled(enabled)
+}
+
 export async function registerNativeDevice(accessToken) {
   const expoPushToken = await requestAlertPermissionAndToken()
   const deviceId = await installationId()

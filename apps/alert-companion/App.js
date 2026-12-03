@@ -7,6 +7,7 @@ import {
   Switch,
   RefreshControl,
   AppState,
+  Platform,
   StatusBar,
   StyleSheet,
   Text,
@@ -18,7 +19,9 @@ import * as Linking from 'expo-linking'
 import * as SecureStore from 'expo-secure-store'
 import { assertSupabaseConfigured } from './src/supabase'
 import {
+  getBackgroundAlertsEnabled,
   registerNativeDevice,
+  setBackgroundAlertsEnabled,
   sendNativeTestAlert,
   silenceNativeOffer,
   unregisterNativeDevice,
@@ -47,6 +50,8 @@ export default function App() {
   const [tab, setTab] = useState('home')
   const [profile, setProfile] = useState(null)
   const [connected, setConnected] = useState(false)
+  const [backgroundAlerts,setBackgroundAlerts]=useState(null)
+  const [changingBackgroundAlerts,setChangingBackgroundAlerts]=useState(false)
   const [logoFailed, setLogoFailed] = useState(false)
   const [incoming,setIncoming]=useState(null)
   const [clock,setClock]=useState(Date.now())
@@ -119,7 +124,26 @@ export default function App() {
     const sub=AppState.addEventListener('change',state=>{if(state==='active')poll()})
     return()=>{live=false;clearInterval(timer);sub.remove()}
   },[company?.id,session?.access_token,supabase,dismissed])
-  useEffect(()=>{const timer=setInterval(()=>setClock(Date.now()),500);return()=>clearInterval(timer)},[])
+  const incomingDeadline=incoming?.deadline
+  useEffect(()=>{
+    if(!incomingDeadline)return
+    let timer
+    const update=()=>{
+      const now=Date.now()
+      setClock(now)
+      if(now>=incomingDeadline){clearInterval(timer);timer=undefined}
+    }
+    const sync=state=>{
+      clearInterval(timer)
+      timer=undefined
+      if(state!=='active')return
+      update()
+      if(Date.now()<incomingDeadline)timer=setInterval(update,500)
+    }
+    sync(AppState.currentState)
+    const sub=AppState.addEventListener('change',sync)
+    return()=>{clearInterval(timer);sub.remove()}
+  },[incomingDeadline])
   const decide=async(accept)=>{
     if(!incoming||decisionLock.current||incoming.deadline<=Date.now())return
     const trip=incoming
@@ -185,7 +209,7 @@ export default function App() {
         if (cancelled) return
         setCompany(result.company)
         setConnected(true)
-        setStatus('Native trip monitoring is active.')
+        setStatus('Trip alerts set up.')
       })
       .catch((err) => {
         if (cancelled) return
@@ -197,6 +221,23 @@ export default function App() {
       })
     return () => { cancelled = true }
   }, [session?.access_token])
+
+  useEffect(()=>{
+    if(Platform.OS!=='android')return
+    let live=true
+    Promise.resolve().then(getBackgroundAlertsEnabled)
+      .then(enabled=>{if(live)setBackgroundAlerts(enabled)})
+      .catch(()=>{})
+    return()=>{live=false}
+  },[])
+
+  const changeBackgroundAlerts=async enabled=>{
+    setChangingBackgroundAlerts(true)
+    try{
+      setBackgroundAlerts(await setBackgroundAlertsEnabled(enabled))
+    }catch(e){setStatus(e.message)}
+    finally{setChangingBackgroundAlerts(false)}
+  }
 
   const login = async () => {
     if (!supabase) return
@@ -287,7 +328,7 @@ export default function App() {
   return <SafeAreaView edges={['top','left','right']} style={styles.screen}><StatusBar barStyle={dark?'light-content':'dark-content'}/>{header}
     {/* Each tab starts with its own scroll position instead of inheriting the last tab's offset. */}
     <ScrollView key={tab} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled" refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh}/>}>
-      {tab==='home'&&<><View style={styles.card}><View style={styles.line}><View style={{flex:1}}><Text style={styles.title}>{availability==='available'&&<Text style={styles.link}>● </Text>}{availability==='available'?t('Online','En ligne','Online'):availability==='busy'?t('Busy','Occupé','Bezet'):availability==='offline'?t('Offline','Hors ligne','Offline'):t('Loading availability','Chargement','Laden')}</Text><Text style={styles.muted}>{connected&&availability==='available'?t('Ready to receive trip requests','Prêt à recevoir les courses','Klaar voor ritaanvragen'):connected?t('Alerts connected','Alertes connectées','Meldingen verbonden'):t('Alerts not connected','Alertes non connectées','Meldingen niet verbonden')}</Text></View><Switch accessibilityLabel={t('Company availability','Disponibilité','Beschikbaarheid')} value={availability==='available'} disabled={!availability||changingAvailability} onValueChange={changeAvailability} trackColor={{true:'#FFCC00'}} thumbColor="#FFFFFF"/></View></View>
+      {tab==='home'&&<><View style={styles.card}><View style={styles.line}><View style={{flex:1}}><Text style={styles.title}>{availability==='available'&&<Text style={styles.link}>● </Text>}{availability==='available'?t('Online','En ligne','Online'):availability==='busy'?t('Busy','Occupé','Bezet'):availability==='offline'?t('Offline','Hors ligne','Offline'):t('Loading availability','Chargement','Laden')}</Text><Text style={styles.muted}>{connected&&backgroundAlerts===false?t('Background alerts paused on this phone','Alertes en arrière-plan en pause sur ce téléphone','Achtergrondmeldingen gepauzeerd op deze telefoon'):connected&&availability==='available'?t('Ready to receive trip requests','Prêt à recevoir les courses','Klaar voor ritaanvragen'):connected?t('Alerts connected','Alertes connectées','Meldingen verbonden'):t('Alerts not connected','Alertes non connectées','Meldingen niet verbonden')}</Text></View><Switch accessibilityLabel={t('Company availability','Disponibilité','Beschikbaarheid')} value={availability==='available'} disabled={!availability||changingAvailability} onValueChange={changeAvailability} trackColor={{true:'#FFCC00'}} thumbColor="#FFFFFF"/></View></View>
       {bookingView(true)}
       <View style={styles.metrics}>{[[t('Today’s trips','Courses du jour','Ritten vandaag'),tripData?.todayCount,'tripLog'],[t('Est. trip value','Valeur estimée','Geschatte ritwaarde'),tripData?.totalLabel,'fare'],[t('Rescue requests','Demandes Rescue','Rescue-aanvragen'),tripData?.rescueCount,'rescue']].map(([label,value,icon])=><View key={label} style={[styles.card,styles.metric]}><OutlineIcon name={icon} color={icon==='rescue'?styles.link.color:styles.muted.color} size={20}/><Text style={styles.muted}>{label}</Text><Text style={[styles.title,icon==='rescue'&&styles.link]}>{value??'—'}</Text></View>)}</View>
       <View style={styles.line}><View style={{flex:1}}>{button(t('Share QR','Partager QR','QR delen'),()=>setTab('mypage'),false,!bookingLinks)}</View><View style={{flex:1}}>{button(availability==='available'?t('Go offline','Se déconnecter','Offline gaan'):t('Go online','Se connecter','Online gaan'),changeAvailability,true,!availability||changingAvailability)}</View></View>
@@ -314,7 +355,8 @@ export default function App() {
         <View style={styles.settingsCard}>
           {setting('language',t('Language','Langue','Taal'),null,null,<View style={styles.pill}>{['EN','FR','NL'].map(l=><TouchableOpacity key={l} accessibilityRole="button" accessibilityState={{selected:lang===l}} onPress={()=>preference(l,dark)} style={[styles.small,lang===l&&styles.selected]}><Text style={lang===l?styles.primaryText:styles.muted}>{l}</Text></TouchableOpacity>)}</View>)}
           {setting('moon',t('Dark mode','Mode sombre','Donkere modus'),null,null,<Switch accessibilityLabel={t('Dark mode','Mode sombre','Donkere modus')} value={dark} onValueChange={v=>preference(lang,v)} trackColor={{true:'#FFCC00'}} thumbColor="#fff"/>)}
-          {setting('bell',t('Notifications','Notifications','Meldingen'),busy||!connected?null:test,t('Test trip notifications','Tester les alertes','Test ritmeldingen'))}
+          {Platform.OS==='android'&&setting('bell',t('Background trip alerts','Alertes de course en arrière-plan','Ritmeldingen op de achtergrond'),null,t('Switch off when off duty. No alerts while this phone is locked or the app is in the background.','À désactiver hors service. Aucune alerte si ce téléphone est verrouillé ou si l’application est en arrière-plan.','Schakel uit buiten dienst. Geen meldingen als deze telefoon vergrendeld is of de app op de achtergrond staat.'),<Switch accessibilityLabel={t('Background trip alerts','Alertes de course en arrière-plan','Ritmeldingen op de achtergrond')} value={backgroundAlerts===true} disabled={busy||!connected||backgroundAlerts===null||changingBackgroundAlerts} onValueChange={changeBackgroundAlerts} trackColor={{true:'#FFCC00'}} thumbColor="#fff"/>)}
+          {setting('bell',t('Notifications','Notifications','Meldingen'),busy||!connected||backgroundAlerts===false?null:test,t('Test trip notifications','Tester les alertes','Test ritmeldingen'))}
         </View>
         <Text style={styles.section}>{t('Company and support','Entreprise et assistance','Bedrijf en ondersteuning')}</Text>
         <View style={styles.settingsCard}>
