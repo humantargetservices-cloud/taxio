@@ -138,7 +138,7 @@ export function ActiveBookings({ db, companyId, token, selectedId, rescueTrips=[
     const date = new Date(iso)
     return iso && Number.isFinite(date.getTime()) ? date.toLocaleString(locale,{dateStyle:'medium',timeStyle:'short'}) : ''
   }
-  const currentError = actionError?.id === selectedId ? actionError.text : null
+  const currentError = actionError && actionError.id === selectedId ? actionError.text : null
   const estimate = selected?.estimated_price_eur
   const fare = selected?.preview_fare || (estimate != null && estimate !== '' && Number.isFinite(Number(estimate))
     && (!selected.price_currency || selected.price_currency.toUpperCase()==='EUR')

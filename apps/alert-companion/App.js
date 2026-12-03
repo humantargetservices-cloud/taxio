@@ -279,13 +279,14 @@ export default function App() {
   const bookingView = compact => company?.id&&session?.user?.id&&<ActiveBookings
     key={company.id+':'+session.user.id}
     db={supabase} companyId={company.id} token={session.access_token}
-    selectedId={compact?null:selectedBooking?.id} rescuePreview={compact?null:selectedBooking?.rescuePreview}
+    selectedId={compact ? null : (selectedBooking?.id ?? null)} rescuePreview={compact?null:selectedBooking?.rescuePreview}
     rescueTrips={tripData?.profile?.id===company.id?tripData.rescueTrips:undefined}
     compact={compact} dark={dark} locale={locale}
     onSelect={id=>{setAcceptedBooking(id?{id,companyId:company.id,userId:session.user.id}:null);if(id)setTab('trips')}}
     onComplete={refresh} t={t} button={button} styles={styles} apiOrigin={TAXIO_API_ORIGIN}/>
   return <SafeAreaView edges={['top','left','right']} style={styles.screen}><StatusBar barStyle={dark?'light-content':'dark-content'}/>{header}
-    <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled" refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh}/>}>
+    {/* Each tab starts with its own scroll position instead of inheriting the last tab's offset. */}
+    <ScrollView key={tab} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled" refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh}/>}>
       {tab==='home'&&<><View style={styles.card}><View style={styles.line}><View style={{flex:1}}><Text style={styles.title}>{availability==='available'&&<Text style={styles.link}>● </Text>}{availability==='available'?t('Online','En ligne','Online'):availability==='busy'?t('Busy','Occupé','Bezet'):availability==='offline'?t('Offline','Hors ligne','Offline'):t('Loading availability','Chargement','Laden')}</Text><Text style={styles.muted}>{connected&&availability==='available'?t('Ready to receive trip requests','Prêt à recevoir les courses','Klaar voor ritaanvragen'):connected?t('Alerts connected','Alertes connectées','Meldingen verbonden'):t('Alerts not connected','Alertes non connectées','Meldingen niet verbonden')}</Text></View><Switch accessibilityLabel={t('Company availability','Disponibilité','Beschikbaarheid')} value={availability==='available'} disabled={!availability||changingAvailability} onValueChange={changeAvailability} trackColor={{true:'#FFCC00'}} thumbColor="#FFFFFF"/></View></View>
       {bookingView(true)}
       <View style={styles.metrics}>{[[t('Today’s trips','Courses du jour','Ritten vandaag'),tripData?.todayCount,'tripLog'],[t('Est. trip value','Valeur estimée','Geschatte ritwaarde'),tripData?.totalLabel,'fare'],[t('Rescue requests','Demandes Rescue','Rescue-aanvragen'),tripData?.rescueCount,'rescue']].map(([label,value,icon])=><View key={label} style={[styles.card,styles.metric]}><OutlineIcon name={icon} color={icon==='rescue'?styles.link.color:styles.muted.color} size={20}/><Text style={styles.muted}>{label}</Text><Text style={[styles.title,icon==='rescue'&&styles.link]}>{value??'—'}</Text></View>)}</View>
