@@ -27,6 +27,7 @@ import {
   unregisterNativeDevice,
 } from './src/deviceRegistration'
 import { TAXIO_API_ORIGIN } from './src/config'
+import { ActiveBookings } from './src/ActiveBookings'
 
 export default function App() {
   const supabase = useMemo(() => {
@@ -54,6 +55,7 @@ export default function App() {
   const [dismissed,setDismissed]=useState(null)
   const [decisionError,setDecisionError]=useState('')
   const [tripData,setTripData]=useState(null)
+  const [acceptedBooking,setAcceptedBooking]=useState(null)
   const [dataError,setDataError]=useState('')
   const [refreshing,setRefreshing]=useState(false)
   const [changingAvailability,setChangingAvailability]=useState(false)
@@ -90,7 +92,7 @@ export default function App() {
     }catch(e){setDataError(e.message)}finally{setRefreshing(false)}
   }
   useEffect(()=>{
-    setIncoming(null);setDismissed(null);setDecisionError('')
+    setIncoming(null);setDismissed(null);setDecisionError('');setAcceptedBooking(null)
   },[company?.id,session?.user?.id])
   useEffect(()=>{
     if(!company?.id||!session?.access_token||!supabase)return
@@ -129,6 +131,10 @@ export default function App() {
       const data=await res.json()
       if(!res.ok||data.ok!==true)throw new Error(data.error||data.code||'Trip action failed')
       setDismissed(trip.key);setIncoming(null)
+      if (accept && trip.kind === 'booking') {
+        setAcceptedBooking({ id: trip.id, companyId: company.id, userId: session.user.id })
+        setTab('trips')
+      }
       setStatus(accept?t('Request accepted','Demande acceptée','Aanvraag geaccepteerd'):t('Request declined','Demande refusée','Aanvraag geweigerd'))
       refresh()
     }catch(e){setDecisionError(e.message)}
@@ -245,7 +251,12 @@ export default function App() {
       <View style={styles.line}><View style={{flex:1}}>{button(t('Share QR','Partager QR','QR delen'),()=>setQr(true),false,!slug)}</View><View style={{flex:1}}>{button(availability==='available'?t('Go offline','Se déconnecter','Offline gaan'):t('Go online','Se connecter','Online gaan'),changeAvailability,true,!availability||changingAvailability)}</View></View>
       <View style={styles.line}><Text style={[styles.title,{flex:1}]}>{t('Today’s activity','Activité du jour','Activiteit vandaag')}</Text><TouchableOpacity onPress={()=>setTab('trips')}><Text style={styles.link}>{t('View all ›','Voir tout ›','Alles ›')}</Text></TouchableOpacity></View>
       {tripData?.today?.length ? renderTrip(tripData.today[0]) : <View style={styles.card}><Text style={styles.muted}>{tripData?t('No completed trips today','Aucune course terminée aujourd’hui','Geen afgeronde ritten vandaag'):t('Loading trips…','Chargement…','Ritten laden…')}</Text></View>}</>}
-      {tab==='trips'&&<><Text style={styles.title}>{t('Completed trips','Courses terminées','Afgeronde ritten')}</Text>{tripData?.trips?.length?tripData.trips.map(renderTrip):<View style={styles.card}><Text style={styles.muted}>{tripData?t('No completed trips found','Aucune course terminée','Geen afgeronde ritten'):t('Loading trips…','Chargement…','Ritten laden…')}</Text></View>}{button(t('Open company dashboard','Ouvrir le tableau de bord','Open bedrijfsdashboard'),()=>open('/dashboard/company'),true)}</>}
+      {tab==='trips'&&<>{company?.id&&session?.user?.id&&<ActiveBookings
+        key={company.id+':'+session.user.id}
+        db={supabase} companyId={company.id} token={session.access_token}
+        selectedId={acceptedBooking?.companyId===company.id&&acceptedBooking?.userId===session.user.id?acceptedBooking.id:null}
+        onSelect={id=>setAcceptedBooking(id?{id,companyId:company.id,userId:session.user.id}:null)}
+        onComplete={refresh} t={t} button={button} styles={styles} apiOrigin={TAXIO_API_ORIGIN}/>}<Text style={styles.title}>{t('Completed trips','Courses terminées','Afgeronde ritten')}</Text>{tripData?.trips?.length?tripData.trips.map(renderTrip):<View style={styles.card}><Text style={styles.muted}>{tripData?t('No completed trips found','Aucune course terminée','Geen afgeronde ritten'):t('Loading trips…','Chargement…','Ritten laden…')}</Text></View>}{button(t('Open company dashboard','Ouvrir le tableau de bord','Open bedrijfsdashboard'),()=>open('/dashboard/company'),true)}</>}
             {tab==='settings'&&<><Text style={styles.title}>{t('Settings','Paramètres','Instellingen')}</Text><View style={styles.settingsCard}>{setting('▣',t('Company information','Informations entreprise','Bedrijfsinformatie'),()=>open('/dashboard/company'))}{setting('◎',t('Language','Langue','Taal'),null,null,<View style={styles.pill}>{['EN','FR','NL'].map(l=><TouchableOpacity key={l} onPress={()=>preference(l,dark)} style={[styles.small,lang===l&&styles.selected]}><Text style={lang===l?styles.primaryText:styles.muted}>{l}</Text></TouchableOpacity>)}</View>)}{setting('☾',t('Dark mode','Mode sombre','Donkere modus'),null,null,<Switch value={dark} onValueChange={v=>preference(lang,v)} trackColor={{true:'#FFCC00'}} thumbColor="#fff"/>)}{setting('♧',t('Notifications','Notifications','Meldingen'),busy||!connected?null:test,t('Test trip notifications','Tester les alertes','Test ritmeldingen'))}{setting('♬',t('Support / Contact','Assistance / Contact','Support / Contact'),()=>Linking.openURL('mailto:support@taxio.be').catch(()=>{}))}{setting('ⓘ',t('About','À propos','Over'),()=>open('/'),t('TAXIO Driver · Legal & Terms','TAXIO Driver · Mentions légales','TAXIO Driver · Voorwaarden'))}{setting('↪',t('Log out','Déconnexion','Uitloggen'),busy?null:logout)}</View></>}
       </>}
       {dataError&&session&&<Text style={styles.muted}>{dataError}</Text>}{busy&&<ActivityIndicator color="#FFC107"/>}{status&&(!session||!connected||tab==='settings')&&<Text style={styles.muted}>{status}</Text>}{decisionError&&session&&<Text style={styles.muted}>{decisionError}</Text>}
