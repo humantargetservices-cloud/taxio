@@ -29,6 +29,7 @@ import { LoginScreen } from './src/LoginScreen'
 import { OutlineIcon } from './src/OutlineIcon'
 import { MyBookingPage } from './src/MyBookingPage'
 import { companyBookingLinks } from './src/bookingQr.mjs'
+import { cleanRescueFare, confirmedRescueTrip, fetchRescueDetails, previewTrip, rescueOpportunity } from './src/rescueTrips.mjs'
 
 export default function App() {
   const supabase = useMemo(() => {
@@ -106,7 +107,7 @@ export default function App() {
         ])
         if(b.error||o.error)throw b.error||o.error
         const direct=(b.data||[]).map(x=>({key:'b:'+x.id,id:x.id,kind:'booking',deadline:Date.parse(x.decision_deadline_at),pickup:x.pickup_address,dropoff:x.dropoff_address,when:x.ride_datetime,price:fare(x)==null?'—':'€'+fare(x).toFixed(2)}))
-        const rescue=(o.data||[]).filter(x=>x.rescue?.status==='OPEN').map(x=>({key:'r:'+x.id,id:x.rescue_request_id,kind:'rescue',deadline:Date.parse(x.expires_at),pickup:x.rescue.preview_pickup_label,dropoff:x.rescue.preview_dropoff_label,when:x.rescue.preview_ride_datetime,price:x.rescue.preview_estimated_price||'—'}))
+        const rescue=(o.data||[]).filter(x=>x.rescue?.status==='OPEN').map(x=>({key:'r:'+x.id,id:x.rescue_request_id,kind:'rescue',deadline:Date.parse(x.expires_at),pickup:x.rescue.preview_pickup_label,dropoff:x.rescue.preview_dropoff_label,when:x.rescue.preview_ride_datetime,price:cleanRescueFare(x.rescue.preview_estimated_price)||'—'}))
         const next=[...direct,...rescue].filter(x=>x.key!==dismissed&&x.deadline>Date.now()).sort((a,b)=>a.deadline-b.deadline)[0]||null
         if(live){setIncoming(next);setClock(Date.now())}
       }catch(e){if(live)setDecisionError(e.message||'Trip refresh failed')}
@@ -129,8 +130,13 @@ export default function App() {
       const data=await res.json()
       if(!res.ok||data.ok!==true)throw new Error(data.error||data.code||'Trip action failed')
       setDismissed(trip.key);setIncoming(null)
-      if (accept && trip.kind === 'booking') {
-        setAcceptedBooking({ id: trip.id, companyId: company.id, userId: session.user.id })
+      if (accept) {
+        const rescuePreview=trip.kind==='rescue' ? previewTrip(trip.id,{
+          preview_pickup_label:trip.pickup, preview_dropoff_label:trip.dropoff,
+          preview_ride_datetime:trip.when, preview_estimated_price:trip.price==='—'?null:trip.price,
+          passenger_confirm_deadline_at:data.passenger_confirm_deadline_at,
+        }) : null
+        setAcceptedBooking({id:rescuePreview?.id || trip.id,companyId:company.id,userId:session.user.id,rescuePreview})
         setTab('trips')
       }
       setStatus(accept?t('Request accepted','Demande acceptée','Aanvraag geaccepteerd'):t('Request declined','Demande refusée','Aanvraag geweigerd'))
@@ -266,10 +272,12 @@ export default function App() {
   if (!session) return <LoginScreen t={t} email={email} setEmail={setEmail}
     password={password} setPassword={setPassword} status={status} busy={busy}
     onLogin={login} onRegister={()=>open('/register')}/>
+  const selectedBooking=acceptedBooking?.companyId===company?.id&&acceptedBooking?.userId===session?.user?.id ? acceptedBooking : null
   const bookingView = compact => company?.id&&session?.user?.id&&<ActiveBookings
     key={company.id+':'+session.user.id}
     db={supabase} companyId={company.id} token={session.access_token}
-    selectedId={!compact&&acceptedBooking?.companyId===company.id&&acceptedBooking?.userId===session.user.id?acceptedBooking.id:null}
+    selectedId={compact?null:selectedBooking?.id} rescuePreview={compact?null:selectedBooking?.rescuePreview}
+    rescueTrips={tripData?.profile?.id===company.id?tripData.rescueTrips:undefined}
     compact={compact} dark={dark} locale={locale}
     onSelect={id=>{setAcceptedBooking(id?{id,companyId:company.id,userId:session.user.id}:null);if(id)setTab('trips')}}
     onComplete={refresh} t={t} button={button} styles={styles} apiOrigin={TAXIO_API_ORIGIN}/>
@@ -320,7 +328,7 @@ export default function App() {
       {dataError&&session&&<Text style={styles.muted}>{dataError}</Text>}{busy&&<ActivityIndicator color="#FFC107"/>}{status&&(!session||!connected||tab==='settings')&&<Text style={styles.muted}>{status}</Text>}{decisionError&&session&&<Text style={styles.muted}>{decisionError}</Text>}
     </ScrollView>
     {session&&<View style={styles.nav}>{[['home',t('Home','Accueil','Home')],['trips',t('Trips','Courses','Ritten')],['mypage',t('My page','Ma page','Mijn pagina')],['settings',t('Account','Compte','Account')]].map(([id,label])=><TouchableOpacity key={id} onPress={()=>setTab(id)} accessibilityRole="tab" accessibilityState={{selected:tab===id}} style={styles.navItem}><OutlineIcon name={id} size={21} color={tab===id?styles.link.color:styles.muted.color}/><Text style={[styles.navLabel,tab===id&&{color:dark?'#FFCC00':'#946300',fontWeight:'800'}]}>{label}</Text></TouchableOpacity>)}</View>}
-    <Modal visible={!!session&&!!incoming&&incoming.deadline>clock} transparent animationType="slide" onRequestClose={()=>{}}><View style={styles.tripOverlay}><View style={styles.tripSheet}><View style={styles.tripBanner}><View style={{width:32,height:4,borderRadius:4,backgroundColor:'#fff'}}/><Text style={[styles.primaryText,{fontSize:20}]}>{t('Incoming trip','Course entrante','Nieuwe rit')}</Text></View><View style={styles.tripInner}><View style={styles.line}><Text style={[styles.title,{flex:1}]}>{incoming?.kind==='rescue'?'Rescue':t('New booking','Nouvelle réservation','Nieuwe boeking')}</Text><View style={styles.timer}><Text style={styles.primaryText}>{String(Math.floor(Math.max(0,Math.ceil(((incoming?.deadline||0)-clock)/1000))/60)).padStart(2,'0')}:{String(Math.max(0,Math.ceil(((incoming?.deadline||0)-clock)/1000))%60).padStart(2,'0')}</Text></View></View><View style={styles.routeCard}><View style={styles.line}><OutlineIcon name="pickup" color={styles.link.color} size={19}/><View style={{flex:1}}><Text style={styles.muted}>{t('Pickup','Départ','Ophalen')}</Text><Text style={styles.text}>{incoming?.pickup||'—'}</Text></View></View><View style={styles.line}><OutlineIcon name="pin" color={dark?'#FFA4A8':'#A83137'} size={19}/><View style={{flex:1}}><Text style={styles.muted}>{t('Destination','Destination','Bestemming')}</Text><Text style={styles.text}>{incoming?.dropoff||'—'}</Text></View></View></View>{incoming?.when&&<Text style={styles.muted}>{new Date(incoming.when).toLocaleString()}</Text>}<View style={styles.line}><Text style={[styles.text,{flex:1}]}>{t('Estimated fare','Tarif estimé','Geschatte prijs')}</Text><Text style={styles.title}>{incoming?.price||'—'}</Text></View>{decisionError&&<Text style={styles.text}>{decisionError}</Text>}<View style={styles.line}><View style={{flex:1}}>{button(incoming?.kind==='rescue'?t('Dismiss','Ignorer','Sluiten'):t('Decline','Refuser','Weigeren'),()=>decide(false),true,decisionBusy)}</View><View style={{flex:1.4}}>{button(t('Accept trip','Accepter','Accepteren'),()=>decide(true),false,decisionBusy)}</View></View></View></View></View></Modal>
+    <Modal visible={!!session&&!!incoming&&incoming.key!==dismissed&&incoming.deadline>clock} transparent animationType="slide" onRequestClose={()=>{}}><View style={styles.tripOverlay}><View style={styles.tripSheet}><View style={styles.tripBanner}><View style={{width:32,height:4,borderRadius:4,backgroundColor:'#fff'}}/><Text style={[styles.primaryText,{fontSize:20}]}>{t('Incoming trip','Course entrante','Nieuwe rit')}</Text></View><View style={styles.tripInner}><View style={styles.line}><Text style={[styles.title,{flex:1}]}>{incoming?.kind==='rescue'?'Rescue':t('New booking','Nouvelle réservation','Nieuwe boeking')}</Text><View style={styles.timer}><Text style={styles.primaryText}>{String(Math.floor(Math.max(0,Math.ceil(((incoming?.deadline||0)-clock)/1000))/60)).padStart(2,'0')}:{String(Math.max(0,Math.ceil(((incoming?.deadline||0)-clock)/1000))%60).padStart(2,'0')}</Text></View></View><View style={styles.routeCard}><View style={styles.line}><OutlineIcon name="pickup" color={styles.link.color} size={19}/><View style={{flex:1}}><Text style={styles.muted}>{t('Pickup','Départ','Ophalen')}</Text><Text style={styles.text}>{incoming?.pickup||'—'}</Text></View></View><View style={styles.line}><OutlineIcon name="pin" color={dark?'#FFA4A8':'#A83137'} size={19}/><View style={{flex:1}}><Text style={styles.muted}>{t('Destination','Destination','Bestemming')}</Text><Text style={styles.text}>{incoming?.dropoff||'—'}</Text></View></View></View>{incoming?.when&&<Text style={styles.muted}>{new Date(incoming.when).toLocaleString()}</Text>}<View style={styles.line}><Text style={[styles.text,{flex:1}]}>{t('Estimated fare','Tarif estimé','Geschatte prijs')}</Text><Text style={styles.title}>{incoming?.price||'—'}</Text></View>{decisionError&&<Text style={styles.text}>{decisionError}</Text>}<View style={styles.line}><View style={{flex:1}}>{button(incoming?.kind==='rescue'?t('Dismiss','Ignorer','Sluiten'):t('Decline','Refuser','Weigeren'),()=>decide(false),true,decisionBusy)}</View><View style={{flex:1.4}}>{button(t('Accept trip','Accepter','Accepteren'),()=>decide(true),false,decisionBusy)}</View></View></View></View></View></Modal>
   </SafeAreaView>
 }
 
@@ -353,25 +361,33 @@ async function loadCompanyData(db,id,token) {
   const [p,b,o]=await Promise.all([
     db.from('companies').select('id,name,logo_url,slug,availability_status').eq('id',id).eq('status','approved').single(),
     db.from('booking_requests').select('id,status,completed_at,pickup_address,dropoff_address,estimated_price_eur,price_currency').eq('company_id',id).eq('status','accepted').not('completed_at','is',null).order('completed_at',{ascending:false}),
-    db.from('rescue_opportunities').select('id,status,created_at,expires_at,rescue_request_id,rescue:rescue_requests(id,status,accepted_by_company_id,passenger_confirm_status,booking_request_id)').eq('company_id',id).order('created_at',{ascending:false})
+    db.from('rescue_opportunities').select('id,status,created_at,expires_at,rescue_request_id,rescue:rescue_requests(id,status,accepted_by_company_id,passenger_confirm_status,booking_request_id,passenger_confirm_deadline_at,preview_pickup_label,preview_dropoff_label,preview_ride_datetime,preview_estimated_price)').eq('company_id',id).order('created_at',{ascending:false})
   ])
   if(p.error||b.error||o.error)throw p.error||b.error||o.error
   const opportunities=o.data||[]
   const transferred=new Set(opportunities.filter(x=>x.status==='ACCEPTED'&&x.rescue?.status==='ACCEPTED'&&x.rescue?.passenger_confirm_status==='CONFIRMED'&&x.rescue?.accepted_by_company_id&&x.rescue.accepted_by_company_id!==id).map(x=>x.rescue.booking_request_id))
   const trips=(b.data||[]).filter(x=>!transferred.has(x.id))
-  const winners=opportunities.filter(x=>x.status==='ACCEPTED'&&x.rescue?.status==='ACCEPTED'&&x.rescue?.accepted_by_company_id===id&&x.rescue?.passenger_confirm_status==='CONFIRMED')
+  const rescueEntries=opportunities.map(x=>rescueOpportunity(x,id)).filter(Boolean)
+  const rescueTrips=rescueEntries.filter(x=>x.phase==='waiting').map(x=>x.trip)
+  const winners=[...new Map(rescueEntries.filter(x=>x.phase==='confirmed').map(x=>[x.id,x])).values()]
   const seen=new Set(trips.map(x=>x.id))
   const rescued=await Promise.all(winners.map(async x=>{
-    try{
-      const res=await fetch(TAXIO_API_ORIGIN+'/api/rescue',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({action:'winner_details',rescueRequestId:x.rescue_request_id})})
-      const data=await res.json()
-      if(res.ok&&data.ok)return {ok:true,booking:data.booking}
-    }catch{}
-    return {ok:false}
+    try {
+      const data=await fetchRescueDetails(TAXIO_API_ORIGIN,token,x.id)
+      return {ok:!!data?.ok,data,rescueId:x.id}
+    } catch { return {ok:false} }
   }))
-  for(const result of rescued){const row=result.booking;if(result.ok&&row?.id&&row.completed_at&&!seen.has(row.id)){seen.add(row.id);trips.push(row)}}
+  for (const result of rescued) {
+    const data=result.data
+    if (!result.ok || data.rescue_status!=='ACCEPTED' || data.accepted_by_company_id!==id ||
+        data.passenger_confirm_status!=='CONFIRMED') continue
+    const row=data.booking
+    if (row?.id&&row.completed_at&&!seen.has(row.id)) {seen.add(row.id);trips.push(row)}
+    const active=confirmedRescueTrip(result.rescueId,data,id)
+    if (active) rescueTrips.push(active)
+  }
   trips.sort((a,b)=>new Date(b.completed_at)-new Date(a.completed_at))
   const today=trips.filter(x=>belgianDay(x.completed_at)===belgianDay(Date.now()))
   const complete=rescued.every(x=>x.ok)&&today.every(x=>fare(x)!=null)
-  return {profile:p.data,trips:trips.slice(0,20),today,todayCount:rescued.every(x=>x.ok)?today.length:null,totalLabel:complete?'€'+today.reduce((n,x)=>n+fare(x),0).toFixed(2):null,rescueCount:opportunities.filter(x=>belgianDay(x.created_at)===belgianDay(Date.now())).length}
+  return {profile:p.data,rescueTrips,trips:trips.slice(0,20),today,todayCount:rescued.every(x=>x.ok)?today.length:null,totalLabel:complete?'€'+today.reduce((n,x)=>n+fare(x),0).toFixed(2):null,rescueCount:opportunities.filter(x=>belgianDay(x.created_at)===belgianDay(Date.now())).length}
 }
