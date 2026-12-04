@@ -165,16 +165,11 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
-import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.os.PowerManager
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import org.json.JSONObject
@@ -185,8 +180,6 @@ import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 
 class TaxioAlertService : Service() {
-  private var player: MediaPlayer? = null
-  private var vibrator: Vibrator? = null
   private var poller: ScheduledExecutorService? = null
   private val handler = Handler(Looper.getMainLooper())
   private var expiryRunnable: Runnable? = null
@@ -209,7 +202,6 @@ class TaxioAlertService : Service() {
     val expiresAtMs = intent.getLongExtra("expires_at_ms", 0L)
     val title = intent.getStringExtra("title") ?: "🚕 TAXIO TRIP"
     val body = intent.getStringExtra("body") ?: "Action required — open TAXIO now."
-    val deepLink = intent.getStringExtra("deep_link") ?: "https://www.taxio.be/dashboard/company"
     val statusUrl = intent.getStringExtra("status_url") ?: ""
     val bookingId = intent.getStringExtra("booking_id") ?: ""
     val rescueRequestId = intent.getStringExtra("rescue_request_id") ?: ""
@@ -220,12 +212,15 @@ class TaxioAlertService : Service() {
       // A stale request can reach the service between the sender's check and
       // onStartCommand. Do not interrupt a different alert already ringing.
       if (alertStartId == null) {
-        startForeground(NOTIFICATION_ID, buildNotification("TAXIO", "", deepLink))
+        startForeground(NOTIFICATION_ID, buildNotification("TAXIO", "", silent = true))
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf(startId)
       }
       return START_NOT_STICKY
     }
+
+    if (key != null && key == activeKey && alertStartId != null) return START_NOT_STICKY
+    if (alertStartId != null) stopForeground(STOP_FOREGROUND_REMOVE)
 
     stopAlertResources()
     activeRequestId = bookingId.ifBlank { rescueOpportunityId.ifBlank { "test" } }
@@ -234,12 +229,9 @@ class TaxioAlertService : Service() {
 
     startForeground(
       NOTIFICATION_ID,
-      buildNotification(title, body, deepLink)
+      buildNotification(title, body)
     )
     Log.i(TAG, "[TAXIO-NATIVE] FGS_STARTED request=" + activeRequestId)
-
-    startAudio()
-    startVibration()
 
     val remainingMs = (expiresAtMs - System.currentTimeMillis()).coerceAtLeast(1L)
     expiryRunnable = Runnable { if (alertStartId == startId) finishAlert("expired") }
@@ -258,19 +250,26 @@ class TaxioAlertService : Service() {
     val manager = getSystemService(NotificationManager::class.java)
     val channel = NotificationChannel(
       CHANNEL_ID,
-      "TAXIO urgent trip pager",
+      "Incoming taxi trips",
       NotificationManager.IMPORTANCE_HIGH
     ).apply {
-      description = "Urgent Company A and Rescue trip requests"
-      setSound(null, null)
-      enableVibration(false)
-      lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+      description = "Time-sensitive direct bookings and Rescue offers"
+      setSound(alertSound(), AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+        .build())
+      vibrationPattern = ALERT_VIBRATION
+      enableVibration(true)
+      lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
     }
     manager.createNotificationChannel(channel)
   }
 
-  private fun buildNotification(title: String, body: String, deepLink: String): android.app.Notification {
-    val tapIntent = packageManager.getLaunchIntentForPackage(packageName)!!.apply {
+  private fun alertSound(): Uri =
+    Uri.parse("android.resource://" + packageName + "/raw/taxio_incoming_trip")
+
+  private fun buildNotification(title: String, body: String, silent: Boolean = false): android.app.Notification {
+    val tapIntent = Intent(this, MainActivity::class.java).apply {
       addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
     }
     val tapPendingIntent = PendingIntent.getActivity(
@@ -280,68 +279,33 @@ class TaxioAlertService : Service() {
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
     )
 
-    return NotificationCompat.Builder(this, CHANNEL_ID)
+    val builder = NotificationCompat.Builder(this, CHANNEL_ID)
       .setSmallIcon(applicationInfo.icon)
       .setContentTitle(title)
       .setContentText(body)
       .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-      .setPriority(NotificationCompat.PRIORITY_MAX)
+      .setPriority(NotificationCompat.PRIORITY_HIGH)
       .setCategory(NotificationCompat.CATEGORY_EVENT)
-      .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+      .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
       .setOngoing(true)
-      .setAutoCancel(false)
       .setContentIntent(tapPendingIntent)
-      .setOnlyAlertOnce(true)
+
+    if (silent) return builder.setSilent(true).build()
+
+    val publicAlert = NotificationCompat.Builder(this, CHANNEL_ID)
+      .setSmallIcon(applicationInfo.icon)
+      .setContentTitle("TAXIO")
+      .setContentText("New trip offer")
+      .setContentIntent(tapPendingIntent)
       .build()
-  }
-
-  private fun startAudio() {
-    try {
-      val soundId = resources.getIdentifier("taxio_offer", "raw", packageName)
-      val soundUri: Uri = if (soundId != 0) {
-        Uri.parse("android.resource://" + packageName + "/" + soundId)
-      } else {
-        android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_ALARM)
-      }
-
-      player = MediaPlayer().apply {
-        setAudioAttributes(
-          AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_ALARM)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-            .build()
-        )
-        setWakeMode(this@TaxioAlertService, PowerManager.PARTIAL_WAKE_LOCK)
-        setDataSource(this@TaxioAlertService, soundUri)
-        isLooping = true
-        prepare()
-        start()
-      }
-      Log.i(TAG, "[TAXIO-NATIVE] AUDIO_STARTED request=" + activeRequestId)
-    } catch (error: Exception) {
-      Log.e(TAG, "[TAXIO-NATIVE] AUDIO_FAILED request=" + activeRequestId, error)
+    builder
+      .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+      .setPublicVersion(publicAlert)
+      .addAction(0, "Open TAXIO", tapPendingIntent)
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+      builder.setSound(alertSound()).setVibrate(ALERT_VIBRATION)
     }
-  }
-
-  private fun startVibration() {
-    try {
-      vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        getSystemService(VibratorManager::class.java).defaultVibrator
-      } else {
-        @Suppress("DEPRECATION")
-        getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
-      }
-
-      val pattern = longArrayOf(0, 700, 200, 700, 200, 1000, 200)
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        vibrator?.vibrate(VibrationEffect.createWaveform(pattern, 0))
-      } else {
-        @Suppress("DEPRECATION")
-        vibrator?.vibrate(pattern, 0)
-      }
-    } catch (error: Exception) {
-      Log.e(TAG, "[TAXIO-NATIVE] VIBRATION_FAILED request=" + activeRequestId, error)
-    }
+    return builder.build()
   }
 
   private fun startStatusPolling(statusUrl: String, runningStartId: Int) {
@@ -387,22 +351,6 @@ class TaxioAlertService : Service() {
 
     poller?.shutdownNow()
     poller = null
-
-    try {
-      player?.stop()
-    } catch (_: Exception) {
-    }
-    try {
-      player?.release()
-    } catch (_: Exception) {
-    }
-    player = null
-
-    try {
-      vibrator?.cancel()
-    } catch (_: Exception) {
-    }
-    vibrator = null
   }
 
   override fun onDestroy() {
@@ -420,7 +368,9 @@ class TaxioAlertService : Service() {
 
   companion object {
     private const val TAG = "TaxioNative"
-    private const val CHANNEL_ID = "taxio-native-pager-v1"
+    // Android preserves old channel settings; the old channel was intentionally silent.
+    private const val CHANNEL_ID = "taxio-incoming-trips-v2"
+    private val ALERT_VIBRATION = longArrayOf(0, 400, 180, 400, 180, 700)
     private const val NOTIFICATION_ID = 49049
     // Service callbacks and scoped stop requests are serialized on the UI looper.
     private var runningService: TaxioAlertService? = null
@@ -673,7 +623,7 @@ class TaxioWatchService : Service() {
 
     internal fun nextPollSeconds(ringing: Boolean, failures: Int): Long =
       when (failures) {
-        0 -> if (ringing) 3L else 6L
+        0 -> if (ringing) 3L else 4L
         1 -> 6L
         2 -> 12L
         else -> 24L
@@ -835,6 +785,10 @@ function withTaxioNativeSources(config) {
       for (const [name, content] of Object.entries(KOTLIN_FILES)) {
         fs.writeFileSync(path.join(sourceDir, name), content, 'utf8')
       }
+
+      const rawRes = path.join(androidRoot, 'app', 'src', 'main', 'res', 'raw')
+      fs.mkdirSync(rawRes, { recursive: true })
+      fs.copyFileSync(path.resolve(__dirname, '../assets/taxio_incoming_trip.ogg'), path.join(rawRes, 'taxio_incoming_trip.ogg'))
 
       const mainApplication = path.join(sourceDir, 'MainApplication.kt')
       let mainSource = fs.readFileSync(mainApplication, 'utf8')
