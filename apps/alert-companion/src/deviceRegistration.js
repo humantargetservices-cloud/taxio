@@ -58,6 +58,14 @@ export function setBackgroundAlertsEnabled(enabled) {
   return pagerModule().setBackgroundAlertsEnabled(enabled)
 }
 
+export function getTripOverlayEnabled() {
+  return pagerModule().getTripOverlayEnabled()
+}
+
+export function setTripOverlayEnabled(enabled) {
+  return pagerModule().setTripOverlayEnabled(enabled)
+}
+
 export async function registerNativeDevice(accessToken) {
   const expoPushToken = await requestAlertPermissionAndToken()
   const deviceId = await installationId()

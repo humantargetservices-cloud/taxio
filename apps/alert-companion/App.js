@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
+  Alert,
   Image,
   Modal,
   ScrollView,
@@ -20,6 +21,8 @@ import * as SecureStore from 'expo-secure-store'
 import { assertSupabaseConfigured } from './src/supabase'
 import {
   getBackgroundAlertsEnabled,
+  getTripOverlayEnabled,
+  setTripOverlayEnabled,
   registerNativeDevice,
   setBackgroundAlertsEnabled,
   sendNativeTestAlert,
@@ -51,6 +54,8 @@ export default function App() {
   const [profile, setProfile] = useState(null)
   const [connected, setConnected] = useState(false)
   const [backgroundAlerts,setBackgroundAlerts]=useState(null)
+  const [tripOverlay,setTripOverlay]=useState(false)
+  const offeredOverlaySetup=useRef(false)
   const [changingBackgroundAlerts,setChangingBackgroundAlerts]=useState(false)
   const [logoFailed, setLogoFailed] = useState(false)
   const [incoming,setIncoming]=useState(null)
@@ -231,6 +236,40 @@ export default function App() {
     return()=>{live=false}
   },[])
 
+  const overlayTitle=t('Trip pop-ups over other apps','Pop-ups de course sur les autres apps','Ritpop-ups boven andere apps')
+  const overlayDetail=t(
+    'Show a TAXIO offer card over other apps when the phone is unlocked. To enable it, choose TAXIO in Android’s Display over other apps settings.',
+    'Afficher une offre TAXIO par-dessus les autres apps quand le téléphone est déverrouillé. Choisissez TAXIO dans les réglages Android de superposition.',
+    'Toon een TAXIO-rit boven andere apps wanneer je telefoon ontgrendeld is. Kies TAXIO in Android-instellingen bij Weergeven over andere apps.'
+  )
+  const changeTripOverlay=async enabled=>{
+    try{setTripOverlay(await setTripOverlayEnabled(enabled))}
+    catch{Alert.alert(overlayTitle,overlayDetail)}
+  }
+  useEffect(()=>{
+    if(Platform.OS!=='android')return
+    let live=true
+    const refreshOverlay=()=>Promise.resolve().then(getTripOverlayEnabled)
+      .then(enabled=>{if(live)setTripOverlay(enabled)}).catch(()=>{})
+    refreshOverlay()
+    const sub=AppState.addEventListener('change',state=>{if(state==='active')refreshOverlay()})
+    return()=>{live=false;sub.remove()}
+  },[])
+  useEffect(()=>{
+    if(Platform.OS!=='android'||!company?.id||busy||offeredOverlaySetup.current)return
+    let live=true
+    Promise.all([SecureStore.getItemAsync('taxio-overlay-intro-v1'),getTripOverlayEnabled()]).then(([seen,enabled])=>{
+      if(!live||seen||enabled||offeredOverlaySetup.current||AppState.currentState!=='active')return
+      offeredOverlaySetup.current=true
+      const remember=()=>SecureStore.setItemAsync('taxio-overlay-intro-v1','1').catch(()=>{})
+      Alert.alert(overlayTitle,overlayDetail,[
+        {text:t('Not now','Plus tard','Niet nu'),style:'cancel',onPress:remember},
+        {text:t('Open settings','Ouvrir les réglages','Instellingen openen'),onPress:()=>{remember();changeTripOverlay(true)}},
+      ],{cancelable:false})
+    }).catch(()=>{})
+    return()=>{live=false}
+  },[company?.id,busy,lang])
+
   const changeBackgroundAlerts=async enabled=>{
     setChangingBackgroundAlerts(true)
     try{
@@ -356,6 +395,7 @@ export default function App() {
           {setting('language',t('Language','Langue','Taal'),null,null,<View style={styles.pill}>{['EN','FR','NL'].map(l=><TouchableOpacity key={l} accessibilityRole="button" accessibilityState={{selected:lang===l}} onPress={()=>preference(l,dark)} style={[styles.small,lang===l&&styles.selected]}><Text style={lang===l?styles.primaryText:styles.muted}>{l}</Text></TouchableOpacity>)}</View>)}
           {setting('moon',t('Dark mode','Mode sombre','Donkere modus'),null,null,<Switch accessibilityLabel={t('Dark mode','Mode sombre','Donkere modus')} value={dark} onValueChange={v=>preference(lang,v)} trackColor={{true:'#FFCC00'}} thumbColor="#fff"/>)}
           {Platform.OS==='android'&&setting('bell',t('Background trip alerts','Alertes de course en arrière-plan','Ritmeldingen op de achtergrond'),null,t('Switch off when off duty. No alerts while this phone is locked or the app is in the background.','À désactiver hors service. Aucune alerte si ce téléphone est verrouillé ou si l’application est en arrière-plan.','Schakel uit buiten dienst. Geen meldingen als deze telefoon vergrendeld is of de app op de achtergrond staat.'),<Switch accessibilityLabel={t('Background trip alerts','Alertes de course en arrière-plan','Ritmeldingen op de achtergrond')} value={backgroundAlerts===true} disabled={busy||!connected||backgroundAlerts===null||changingBackgroundAlerts} onValueChange={changeBackgroundAlerts} trackColor={{true:'#FFCC00'}} thumbColor="#fff"/>)}
+          {Platform.OS==='android'&&setting('bell',overlayTitle,null,t('Optional. The normal notification still works when off.','Facultatif. La notification normale reste active.','Optioneel. De gewone melding blijft werken.'),<Switch accessibilityLabel={overlayTitle} value={tripOverlay} onValueChange={changeTripOverlay} trackColor={{true:'#FFCC00'}} thumbColor="#fff"/>)}
           {setting('bell',t('Notifications','Notifications','Meldingen'),busy||!connected||backgroundAlerts===false?null:test,t('Test trip notifications','Tester les alertes','Test ritmeldingen'))}
         </View>
         <Text style={styles.section}>{t('Company and support','Entreprise et assistance','Bedrijf en ondersteuning')}</Text>

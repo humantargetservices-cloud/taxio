@@ -231,6 +231,7 @@ class TaxioAlertService : Service() {
       NOTIFICATION_ID,
       buildNotification(title, body)
     )
+    TaxioTripOverlay.show(this, rescueRequestId.isNotBlank(), expiresAtMs)
     Log.i(TAG, "[TAXIO-NATIVE] FGS_STARTED request=" + activeRequestId)
 
     val remainingMs = (expiresAtMs - System.currentTimeMillis()).coerceAtLeast(1L)
@@ -346,6 +347,7 @@ class TaxioAlertService : Service() {
   }
 
   private fun stopAlertResources() {
+    TaxioTripOverlay.hide()
     expiryRunnable?.let { handler.removeCallbacks(it) }
     expiryRunnable = null
 
@@ -635,6 +637,8 @@ class TaxioWatchService : Service() {
   'TaxioPagerModule.kt': `package be.taxio.operator
 
 import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.facebook.react.bridge.NativeModule
 import com.facebook.react.bridge.Promise
@@ -648,6 +652,35 @@ class TaxioPagerModule(
   private val reactContext: ReactApplicationContext
 ) : ReactContextBaseJavaModule(reactContext) {
   override fun getName(): String = "TaxioPager"
+
+  @ReactMethod
+  fun getTripOverlayEnabled(promise: Promise) {
+    promise.resolve(TaxioTripOverlay.enabled(reactContext))
+  }
+
+  @ReactMethod
+  fun setTripOverlayEnabled(enabled: Boolean, promise: Promise) {
+    val activity = reactContext.currentActivity
+    if (activity == null) {
+      promise.reject("TAXIO_OVERLAY", "Open TAXIO to change trip pop-ups.")
+      return
+    }
+    activity.runOnUiThread {
+      try {
+        TaxioTripOverlay.setEnabled(reactContext, enabled)
+        if (enabled && !Settings.canDrawOverlays(reactContext)) {
+          activity.startActivity(Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:" + reactContext.packageName)
+          ))
+        }
+        promise.resolve(TaxioTripOverlay.enabled(reactContext))
+      } catch (error: Exception) {
+        TaxioTripOverlay.setEnabled(reactContext, false)
+        promise.reject("TAXIO_OVERLAY", error)
+      }
+    }
+  }
 
   @ReactMethod
   fun startWatch(token: String) {
@@ -786,6 +819,26 @@ function withTaxioNativeSources(config) {
         fs.writeFileSync(path.join(sourceDir, name), content, 'utf8')
       }
 
+      fs.copyFileSync(path.resolve(__dirname, 'android/TaxioTripOverlay.kt'), path.join(sourceDir, 'TaxioTripOverlay.kt'))
+      const mainActivity = path.join(sourceDir, 'MainActivity.kt')
+      let activitySource = fs.readFileSync(mainActivity, 'utf8')
+      if (!activitySource.includes('TaxioTripOverlay.setAppVisible')) {
+        const marker = /class MainActivity\s*:\s*ReactActivity\(\)\s*\{/
+        if (!marker.test(activitySource)) throw new Error('Could not locate MainActivity class for TAXIO offer overlay')
+        activitySource = activitySource.replace(marker, (match) => match + `
+  override fun onResume() {
+    super.onResume()
+    TaxioTripOverlay.setAppVisible(true)
+  }
+
+  override fun onPause() {
+    TaxioTripOverlay.setAppVisible(false)
+    super.onPause()
+  }
+`)
+        fs.writeFileSync(mainActivity, activitySource, 'utf8')
+      }
+
       const rawRes = path.join(androidRoot, 'app', 'src', 'main', 'res', 'raw')
       fs.mkdirSync(rawRes, { recursive: true })
       fs.copyFileSync(path.resolve(__dirname, '../assets/taxio_incoming_trip.ogg'), path.join(rawRes, 'taxio_incoming_trip.ogg'))
@@ -844,6 +897,7 @@ module.exports = function withTaxioNativePager(config) {
     manifest.$ = manifest.$ || {}
     manifest.$['xmlns:tools'] = manifest.$['xmlns:tools'] || 'http://schemas.android.com/tools'
 
+    ensurePermission(manifest, 'android.permission.SYSTEM_ALERT_WINDOW')
     ensurePermission(manifest, 'android.permission.WAKE_LOCK')
     ensurePermission(manifest, 'android.permission.FOREGROUND_SERVICE')
     ensurePermission(manifest, 'android.permission.FOREGROUND_SERVICE_SPECIAL_USE')
