@@ -58,6 +58,10 @@ export function setBackgroundAlertsEnabled(enabled) {
   return pagerModule().setBackgroundAlertsEnabled(enabled)
 }
 
+export function openTripAlertSettings() {
+  return pagerModule().openTripAlertSettings()
+}
+
 export function getTripOverlayEnabled() {
   return pagerModule().getTripOverlayEnabled()
 }

@@ -22,6 +22,7 @@ import { assertSupabaseConfigured } from './src/supabase'
 import {
   getBackgroundAlertsEnabled,
   getTripOverlayEnabled,
+  openTripAlertSettings,
   setTripOverlayEnabled,
   registerNativeDevice,
   setBackgroundAlertsEnabled,
@@ -396,6 +397,9 @@ export default function App() {
           {setting('moon',t('Dark mode','Mode sombre','Donkere modus'),null,null,<Switch accessibilityLabel={t('Dark mode','Mode sombre','Donkere modus')} value={dark} onValueChange={v=>preference(lang,v)} trackColor={{true:'#FFCC00'}} thumbColor="#fff"/>)}
           {Platform.OS==='android'&&setting('bell',t('Background trip alerts','Alertes de course en arrière-plan','Ritmeldingen op de achtergrond'),null,t('Switch off when off duty. No alerts while this phone is locked or the app is in the background.','À désactiver hors service. Aucune alerte si ce téléphone est verrouillé ou si l’application est en arrière-plan.','Schakel uit buiten dienst. Geen meldingen als deze telefoon vergrendeld is of de app op de achtergrond staat.'),<Switch accessibilityLabel={t('Background trip alerts','Alertes de course en arrière-plan','Ritmeldingen op de achtergrond')} value={backgroundAlerts===true} disabled={busy||!connected||backgroundAlerts===null||changingBackgroundAlerts} onValueChange={changeBackgroundAlerts} trackColor={{true:'#FFCC00'}} thumbColor="#fff"/>)}
           {Platform.OS==='android'&&setting('bell',overlayTitle,null,t('Optional. The normal notification still works when off.','Facultatif. La notification normale reste active.','Optioneel. De gewone melding blijft werken.'),<Switch accessibilityLabel={overlayTitle} value={tripOverlay} onValueChange={changeTripOverlay} trackColor={{true:'#FFCC00'}} thumbColor="#fff"/>)}
+          {Platform.OS==='android'&&setting('bell',t('Trip alert settings','Réglages des alertes','Instellingen voor ritmeldingen'),
+            ()=>Promise.resolve().then(openTripAlertSettings).catch(()=>Alert.alert(t('Open Android Settings','Ouvrez les paramètres Android','Open Android-instellingen'),t('Go to Notifications for TAXIO Driver.','Ouvrez les notifications de TAXIO Driver.','Ga naar Meldingen voor TAXIO Driver.'))),
+            t('Adjust sound and vibration, or allow trip alerts through Do Not Disturb in Android.','Réglez le son et les vibrations, ou autorisez les alertes dans le mode Ne pas déranger d’Android.','Pas geluid en trillen aan of sta ritmeldingen toe in Android bij Niet storen.'))}
           {setting('bell',t('Notifications','Notifications','Meldingen'),busy||!connected||backgroundAlerts===false?null:test,t('Test trip notifications','Tester les alertes','Test ritmeldingen'))}
         </View>
         <Text style={styles.section}>{t('Company and support','Entreprise et assistance','Bedrijf en ondersteuning')}</Text>

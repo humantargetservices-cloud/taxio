@@ -170,6 +170,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import org.json.JSONObject
@@ -186,11 +188,16 @@ class TaxioAlertService : Service() {
   private var activeRequestId: String = "unknown"
   private var activeKey: String? = null
   private var alertStartId: Int? = null
+  private var startedAtElapsedMs = 0L
+  private var lastChimeAtElapsedMs = 0L
+  private var repeatsRemaining = 0
+  private var activeExpiryMs = 0L
+  private var repeatPending: android.app.Notification? = null
 
   override fun onCreate() {
     super.onCreate()
     runningService = this
-    ensureChannel()
+    ensureChannel(this)
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -227,11 +234,17 @@ class TaxioAlertService : Service() {
     activeKey = key
     alertStartId = startId
 
-    startForeground(
-      NOTIFICATION_ID,
-      buildNotification(title, body)
-    )
-    TaxioTripOverlay.show(this, rescueRequestId.isNotBlank(), expiresAtMs)
+    val notification = buildNotification(title, body)
+    startForeground(NOTIFICATION_ID, notification)
+    startedAtElapsedMs = SystemClock.elapsedRealtime()
+    lastChimeAtElapsedMs = startedAtElapsedMs
+    repeatsRemaining = 2
+    activeExpiryMs = expiresAtMs
+    repeatPending = notification
+    TaxioTripOverlay.show(this, rescueRequestId.isNotBlank(), expiresAtMs) {
+      // Dismiss hides this card locally and also quiets its follow-up chimes.
+      if (alertStartId == startId) repeatPending = null
+    }
     Log.i(TAG, "[TAXIO-NATIVE] FGS_STARTED request=" + activeRequestId)
 
     val remainingMs = (expiresAtMs - System.currentTimeMillis()).coerceAtLeast(1L)
@@ -244,30 +257,6 @@ class TaxioAlertService : Service() {
 
     return START_NOT_STICKY
   }
-
-  private fun ensureChannel() {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-
-    val manager = getSystemService(NotificationManager::class.java)
-    val channel = NotificationChannel(
-      CHANNEL_ID,
-      "Incoming taxi trips",
-      NotificationManager.IMPORTANCE_HIGH
-    ).apply {
-      description = "Time-sensitive direct bookings and Rescue offers"
-      setSound(alertSound(), AudioAttributes.Builder()
-        .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
-        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-        .build())
-      vibrationPattern = ALERT_VIBRATION
-      enableVibration(true)
-      lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
-    }
-    manager.createNotificationChannel(channel)
-  }
-
-  private fun alertSound(): Uri =
-    Uri.parse("android.resource://" + packageName + "/raw/taxio_incoming_trip")
 
   private fun buildNotification(title: String, body: String, silent: Boolean = false): android.app.Notification {
     val tapIntent = Intent(this, MainActivity::class.java).apply {
@@ -304,7 +293,7 @@ class TaxioAlertService : Service() {
       .setPublicVersion(publicAlert)
       .addAction(0, "Open TAXIO", tapPendingIntent)
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-      builder.setSound(alertSound()).setVibrate(ALERT_VIBRATION)
+      builder.setSound(alertSound(this)).setVibrate(ALERT_VIBRATION)
     }
     return builder.build()
   }
@@ -325,8 +314,8 @@ class TaxioAlertService : Service() {
           val json = JSONObject(body)
           if (!json.optBoolean("active", true)) {
             handler.post { if (alertStartId == runningStartId) finishAlert(json.optString("state", "inactive")) }
-          } else {
-            Log.d(TAG, "[TAXIO-NATIVE] STATUS_ACTIVE request=" + activeRequestId)
+          } else if (json.optBoolean("active", false)) {
+            handler.post { if (alertStartId == runningStartId) repeatIfPending() }
           }
         }
         connection.disconnect()
@@ -335,6 +324,33 @@ class TaxioAlertService : Service() {
         // Local expires_at remains the hard stop.
       }
     }, 800, 2000, TimeUnit.MILLISECONDS)
+  }
+
+  // Called only after the server has just confirmed this offer is still open.
+  // Reuse the same notification and sound category, not an alarm/media stream.
+  private fun repeatIfPending() {
+    val notification = repeatPending ?: return
+    if (!TaxioWatchService.isEnabled(this) || TaxioAlertGate.isMuted(activeKey)) return
+    val now = SystemClock.elapsedRealtime()
+    if (now - startedAtElapsedMs > 22000L || activeExpiryMs - System.currentTimeMillis() < 2500L) {
+      repeatPending = null
+      return
+    }
+    if (now - lastChimeAtElapsedMs < 6000L || repeatsRemaining <= 0) return
+    lastChimeAtElapsedMs = now
+    repeatsRemaining--
+    if (repeatsRemaining == 0) repeatPending = null
+
+    val manager = getSystemService(NotificationManager::class.java)
+    // Do not recreate the notification if Android or the user removed it.
+    if (!manager.areNotificationsEnabled() ||
+        manager.activeNotifications.none { it.id == NOTIFICATION_ID }) return
+    try {
+      manager.notify(NOTIFICATION_ID, notification)
+      Log.i(TAG, "[TAXIO-NATIVE] OFFER_REMINDER request=" + activeRequestId)
+    } catch (_: SecurityException) {
+      // The driver can revoke notifications between the check and delivery.
+    }
   }
 
   private fun finishAlert(reason: String) {
@@ -347,6 +363,8 @@ class TaxioAlertService : Service() {
   }
 
   private fun stopAlertResources() {
+    repeatPending = null
+    repeatsRemaining = 0
     TaxioTripOverlay.hide()
     expiryRunnable?.let { handler.removeCallbacks(it) }
     expiryRunnable = null
@@ -376,6 +394,63 @@ class TaxioAlertService : Service() {
     private const val NOTIFICATION_ID = 49049
     // Service callbacks and scoped stop requests are serialized on the UI looper.
     private var runningService: TaxioAlertService? = null
+
+    private fun alertSound(context: Context): Uri =
+      Uri.parse("android.resource://" + context.packageName + "/raw/taxio_incoming_trip")
+
+    private fun ensureChannel(context: Context) {
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+      val manager = context.getSystemService(NotificationManager::class.java)
+      if (manager.getNotificationChannel(CHANNEL_ID) != null) return
+      val channel = NotificationChannel(
+        CHANNEL_ID, "Incoming taxi trips", NotificationManager.IMPORTANCE_HIGH
+      ).apply {
+        description = "Time-sensitive direct bookings and Rescue offers"
+        setSound(alertSound(context), AudioAttributes.Builder()
+          .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
+          .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+          .build())
+        vibrationPattern = ALERT_VIBRATION
+        enableVibration(true)
+        lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
+      }
+      manager.createNotificationChannel(channel)
+    }
+
+    fun openTripAlertSettings(activity: android.app.Activity) {
+      val details = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + activity.packageName))
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+        activity.startActivity(details)
+        return
+      }
+      ensureChannel(activity)
+      try {
+        activity.startActivity(Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+          putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+          putExtra(Settings.EXTRA_CHANNEL_ID, CHANNEL_ID)
+        })
+      } catch (_: android.content.ActivityNotFoundException) {
+        activity.startActivity(details)
+      }
+    }
+
+    fun overlayAllowedInCurrentMode(context: Context): Boolean {
+      val manager = context.getSystemService(NotificationManager::class.java)
+      return when (manager.currentInterruptionFilter) {
+        NotificationManager.INTERRUPTION_FILTER_ALL -> true
+        NotificationManager.INTERRUPTION_FILTER_PRIORITY ->
+          Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            manager.getNotificationChannel(CHANNEL_ID)?.canBypassDnd() == true
+        else -> false
+      }
+    }
+
+    fun repeatMatching(key: String) {
+      Handler(Looper.getMainLooper()).post {
+        val service = runningService
+        if (service != null && service.activeKey == key) service.repeatIfPending()
+      }
+    }
 
     fun stopMatching(key: String, reason: String) {
       Handler(Looper.getMainLooper()).post {
@@ -554,7 +629,10 @@ class TaxioWatchService : Service() {
 
     val tripKey = TaxioAlertGate.tripKey(alert.optString("booking_id"), alert.optString("rescue_request_id")) ?: key
     if (alert.optLong("expires_at_ms", 0L) <= System.currentTimeMillis() || TaxioAlertGate.isMuted(tripKey)) return false
-    if (key == activeAlertKey) return true
+    if (key == activeAlertKey) {
+      TaxioAlertService.repeatMatching(tripKey)
+      return true
+    }
 
     val alertIntent = Intent(this, TaxioAlertService::class.java).apply {
       putExtra("title", alert.optString("title", "🚕 TAXIO TRIP"))
@@ -652,6 +730,23 @@ class TaxioPagerModule(
   private val reactContext: ReactApplicationContext
 ) : ReactContextBaseJavaModule(reactContext) {
   override fun getName(): String = "TaxioPager"
+
+  @ReactMethod
+  fun openTripAlertSettings(promise: Promise) {
+    val activity = reactContext.currentActivity
+    if (activity == null) {
+      promise.reject("TAXIO_ALERT_SETTINGS", "Open TAXIO to change your alert settings.")
+      return
+    }
+    activity.runOnUiThread {
+      try {
+        TaxioAlertService.openTripAlertSettings(activity)
+        promise.resolve(null)
+      } catch (error: Exception) {
+        promise.reject("TAXIO_ALERT_SETTINGS", error)
+      }
+    }
+  }
 
   @ReactMethod
   fun getTripOverlayEnabled(promise: Promise) {
