@@ -1,15 +1,15 @@
 {
   "expo": {
-    "name": "TAXIO Driver",
+    "name": "TAXIO",
     "slug": "taxio-platform",
-    "version": "0.2.13",
+    "version": "0.2.14",
     "orientation": "portrait",
     "icon": "./assets/taxio-login-mark.png",
     "scheme": "taxiooperator",
     "userInterfaceStyle": "automatic",
     "android": {
       "package": "be.taxio.operator",
-      "versionCode": 15,
+      "versionCode": 17,
       "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": { "foregroundImage": "./assets/taxio-login-mark.png", "backgroundColor": "#0B1323" },
       "permissions": [
