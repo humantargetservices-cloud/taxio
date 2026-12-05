@@ -165,6 +165,8 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -193,6 +195,8 @@ class TaxioAlertService : Service() {
   private var repeatsRemaining = 0
   private var activeExpiryMs = 0L
   private var repeatPending: android.app.Notification? = null
+  private var reminderPlayer: MediaPlayer? = null
+  private var reminderTimeout: Runnable? = null
 
   override fun onCreate() {
     super.onCreate()
@@ -243,7 +247,10 @@ class TaxioAlertService : Service() {
     repeatPending = notification
     TaxioTripOverlay.show(this, rescueRequestId.isNotBlank(), expiresAtMs) {
       // Dismiss hides this card locally and also quiets its follow-up chimes.
-      if (alertStartId == startId) repeatPending = null
+      if (alertStartId == startId) {
+        repeatPending = null
+        stopReminderPlayback()
+      }
     }
     Log.i(TAG, "[TAXIO-NATIVE] FGS_STARTED request=" + activeRequestId)
 
@@ -327,7 +334,8 @@ class TaxioAlertService : Service() {
   }
 
   // Called only after the server has just confirmed this offer is still open.
-  // Reuse the same notification and sound category, not an alarm/media stream.
+  // Keep the initial system alert, but handle bounded reminders independently.
+  // Android volume keys can cut off NotificationManager sound playback.
   private fun repeatIfPending() {
     val notification = repeatPending ?: return
     if (!TaxioWatchService.isEnabled(this) || TaxioAlertGate.isMuted(activeKey)) return
@@ -345,12 +353,82 @@ class TaxioAlertService : Service() {
     // Do not recreate the notification if Android or the user removed it.
     if (!manager.areNotificationsEnabled() ||
         manager.activeNotifications.none { it.id == NOTIFICATION_ID }) return
+    if (canPlayLocalReminder(manager) && playLocalReminder(manager)) return
+    // Let Android enforce notification exceptions and custom channel sounds.
     try {
       manager.notify(NOTIFICATION_ID, notification)
-      Log.i(TAG, "[TAXIO-NATIVE] OFFER_REMINDER request=" + activeRequestId)
+      Log.i(TAG, "[TAXIO-NATIVE] OFFER_REMINDER_SYSTEM request=" + activeRequestId)
     } catch (_: SecurityException) {
       // The driver can revoke notifications between the check and delivery.
     }
+  }
+
+  private fun canPlayLocalReminder(manager: NotificationManager): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+    val channel = manager.getNotificationChannel(CHANNEL_ID) ?: return false
+    val audio = getSystemService(AudioManager::class.java)
+    // Only use our bundled chime, with the system's notification volume.
+    // In DND or with a custom/silent channel, defer entirely to Android.
+    return manager.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL &&
+      channel.importance >= NotificationManager.IMPORTANCE_DEFAULT &&
+      channel.sound == alertSound(this) &&
+      audio.ringerMode == AudioManager.RINGER_MODE_NORMAL &&
+      audio.mode == AudioManager.MODE_NORMAL &&
+      audio.getStreamVolume(AudioManager.STREAM_NOTIFICATION) > 0
+  }
+
+  private fun playLocalReminder(manager: NotificationManager): Boolean {
+    stopReminderPlayback()
+    val startId = alertStartId
+    val player = MediaPlayer()
+    reminderPlayer = player
+    try {
+      player.setAudioAttributes(AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+        .build())
+      player.setDataSource(this, alertSound(this))
+      player.setOnPreparedListener {
+        if (reminderPlayer === it) {
+          if (alertStartId != startId || !TaxioWatchService.isEnabled(this) ||
+              TaxioAlertGate.isMuted(activeKey) ||
+              activeExpiryMs - System.currentTimeMillis() < 2500L ||
+              !manager.areNotificationsEnabled() ||
+              manager.activeNotifications.none { n -> n.id == NOTIFICATION_ID } ||
+              !canPlayLocalReminder(manager)) {
+            stopReminderPlayback()
+          } else {
+            try {
+              it.start()
+              Log.i(TAG, "[TAXIO-NATIVE] OFFER_REMINDER_LOCAL request=" + activeRequestId)
+            } catch (_: IllegalStateException) {
+              stopReminderPlayback()
+            }
+          }
+        }
+      }
+      player.setOnCompletionListener { if (reminderPlayer === it) stopReminderPlayback() }
+      player.setOnErrorListener { failed, _, _ ->
+        if (reminderPlayer === failed) stopReminderPlayback()
+        true
+      }
+      val timeout = Runnable { if (reminderPlayer === player) stopReminderPlayback() }
+      reminderTimeout = timeout
+      handler.postDelayed(timeout, 3000L)
+      player.prepareAsync()
+      return true
+    } catch (_: Exception) {
+      stopReminderPlayback()
+      return false
+    }
+  }
+
+  private fun stopReminderPlayback() {
+    reminderTimeout?.let { handler.removeCallbacks(it) }
+    reminderTimeout = null
+    val player = reminderPlayer
+    reminderPlayer = null
+    player?.release()
   }
 
   private fun finishAlert(reason: String) {
@@ -365,6 +443,7 @@ class TaxioAlertService : Service() {
   private fun stopAlertResources() {
     repeatPending = null
     repeatsRemaining = 0
+    stopReminderPlayback()
     TaxioTripOverlay.hide()
     expiryRunnable?.let { handler.removeCallbacks(it) }
     expiryRunnable = null
