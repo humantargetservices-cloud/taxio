@@ -54,7 +54,7 @@ internal object TaxioTripOverlay {
       context.getSystemService(PowerManager::class.java).isInteractive &&
       !context.getSystemService(KeyguardManager::class.java).isKeyguardLocked
 
-  fun show(context: Context, rescue: Boolean, expiresAtMs: Long, onDismiss: () -> Unit) {
+  fun show(context: Context, rescue: Boolean, expiresAtMs: Long) {
     hide()
     if (!canShow(context) || expiresAtMs <= System.currentTimeMillis()) return
 
@@ -89,8 +89,8 @@ internal object TaxioTripOverlay {
     card.addView(countdown)
     val actions = LinearLayout(context).apply { gravity = Gravity.END }
     actions.addView(Button(context).apply {
-      text = label("Dismiss", "Masquer", "Verbergen")
-      setOnClickListener { onDismiss(); hide() }
+      text = label("Hide", "Masquer", "Verbergen")
+      setOnClickListener { hide() }
     })
     actions.addView(Button(context).apply {
       text = label("Open trip", "Ouvrir", "Open rit")

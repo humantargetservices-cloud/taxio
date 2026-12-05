@@ -173,6 +173,9 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -191,12 +194,13 @@ class TaxioAlertService : Service() {
   private var activeKey: String? = null
   private var alertStartId: Int? = null
   private var startedAtElapsedMs = 0L
-  private var lastChimeAtElapsedMs = 0L
-  private var repeatsRemaining = 0
+  private var lastSystemChimeAtElapsedMs = 0L
   private var activeExpiryMs = 0L
-  private var repeatPending: android.app.Notification? = null
-  private var reminderPlayer: MediaPlayer? = null
-  private var reminderTimeout: Runnable? = null
+  private var activeNotification: android.app.Notification? = null
+  private var offerPlayer: MediaPlayer? = null
+  private var confirmationTimeout: Runnable? = null
+  private var offerVibrator: Vibrator? = null
+  private var localSoundFailed = false
 
   override fun onCreate() {
     super.onCreate()
@@ -241,17 +245,10 @@ class TaxioAlertService : Service() {
     val notification = buildNotification(title, body)
     startForeground(NOTIFICATION_ID, notification)
     startedAtElapsedMs = SystemClock.elapsedRealtime()
-    lastChimeAtElapsedMs = startedAtElapsedMs
-    repeatsRemaining = 2
+    lastSystemChimeAtElapsedMs = startedAtElapsedMs
     activeExpiryMs = expiresAtMs
-    repeatPending = notification
-    TaxioTripOverlay.show(this, rescueRequestId.isNotBlank(), expiresAtMs) {
-      // Dismiss hides this card locally and also quiets its follow-up chimes.
-      if (alertStartId == startId) {
-        repeatPending = null
-        stopReminderPlayback()
-      }
-    }
+    activeNotification = notification
+    TaxioTripOverlay.show(this, rescueRequestId.isNotBlank(), expiresAtMs)
     Log.i(TAG, "[TAXIO-NATIVE] FGS_STARTED request=" + activeRequestId)
 
     val remainingMs = (expiresAtMs - System.currentTimeMillis()).coerceAtLeast(1L)
@@ -322,7 +319,7 @@ class TaxioAlertService : Service() {
           if (!json.optBoolean("active", true)) {
             handler.post { if (alertStartId == runningStartId) finishAlert(json.optString("state", "inactive")) }
           } else if (json.optBoolean("active", false)) {
-            handler.post { if (alertStartId == runningStartId) repeatIfPending() }
+            handler.post { if (alertStartId == runningStartId) continueIfPending() }
           }
         }
         connection.disconnect()
@@ -333,29 +330,34 @@ class TaxioAlertService : Service() {
     }, 800, 2000, TimeUnit.MILLISECONDS)
   }
 
-  // Called only after the server has just confirmed this offer is still open.
-  // Keep the initial system alert, but handle bounded reminders independently.
-  // Android volume keys can cut off NotificationManager sound playback.
-  private fun repeatIfPending() {
-    val notification = repeatPending ?: return
-    if (!TaxioWatchService.isEnabled(this) || TaxioAlertGate.isMuted(activeKey)) return
-    val now = SystemClock.elapsedRealtime()
-    if (now - startedAtElapsedMs > 22000L || activeExpiryMs - System.currentTimeMillis() < 2500L) {
-      repeatPending = null
+  // Every renewal comes from a fresh server confirmation of this exact offer.
+  // The hard deadline and the shorter freshness watchdog both stop local effects.
+  private fun continueIfPending() {
+    val notification = activeNotification ?: return
+    val manager = getSystemService(NotificationManager::class.java)
+    if (!offerEffectsAllowed(manager)) {
+      stopOfferEffects()
       return
     }
-    if (now - lastChimeAtElapsedMs < 6000L || repeatsRemaining <= 0) return
-    lastChimeAtElapsedMs = now
-    repeatsRemaining--
-    if (repeatsRemaining == 0) repeatPending = null
+    val now = SystemClock.elapsedRealtime()
+    if (now - startedAtElapsedMs < INITIAL_CHIME_MS) return
 
-    val manager = getSystemService(NotificationManager::class.java)
-    // Do not recreate the notification if Android or the user removed it.
-    if (!manager.areNotificationsEnabled() ||
-        manager.activeNotifications.none { it.id == NOTIFICATION_ID }) return
-    if (canPlayLocalReminder(manager) && playLocalReminder(manager)) return
-    // Let Android enforce notification exceptions and custom channel sounds.
+    if (!localSoundFailed && canPlayLocalOffer(manager)) {
+      if (now - lastSystemChimeAtElapsedMs < INITIAL_CHIME_MS) return
+      if (offerPlayer != null || startOfferLoop(manager)) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            manager.getNotificationChannel(CHANNEL_ID)?.shouldVibrate() != true) {
+          stopOfferVibration()
+        }
+        renewConfirmationTimeout()
+        return
+      }
+    }
+    stopOfferEffects()
+    if (now - lastSystemChimeAtElapsedMs < SYSTEM_REPEAT_MS) return
+    lastSystemChimeAtElapsedMs = now
     try {
+      // DND and driver-selected sounds or vibration are handled by Android here.
       manager.notify(NOTIFICATION_ID, notification)
       Log.i(TAG, "[TAXIO-NATIVE] OFFER_REMINDER_SYSTEM request=" + activeRequestId)
     } catch (_: SecurityException) {
@@ -363,11 +365,17 @@ class TaxioAlertService : Service() {
     }
   }
 
-  private fun canPlayLocalReminder(manager: NotificationManager): Boolean {
+  private fun offerEffectsAllowed(manager: NotificationManager): Boolean =
+    alertStartId != null && activeExpiryMs > System.currentTimeMillis() &&
+      TaxioWatchService.isEnabled(this) && !TaxioAlertGate.isMuted(activeKey) &&
+      manager.areNotificationsEnabled() &&
+      manager.activeNotifications.any { it.id == NOTIFICATION_ID }
+
+  private fun canPlayLocalOffer(manager: NotificationManager): Boolean {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
     val channel = manager.getNotificationChannel(CHANNEL_ID) ?: return false
     val audio = getSystemService(AudioManager::class.java)
-    // Only use our bundled chime, with the system's notification volume.
+    // Only the default bundled sound loops locally, on notification volume.
     // In DND or with a custom/silent channel, defer entirely to Android.
     return manager.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL &&
       channel.importance >= NotificationManager.IMPORTANCE_DEFAULT &&
@@ -377,58 +385,86 @@ class TaxioAlertService : Service() {
       audio.getStreamVolume(AudioManager.STREAM_NOTIFICATION) > 0
   }
 
-  private fun playLocalReminder(manager: NotificationManager): Boolean {
-    stopReminderPlayback()
+  private fun renewConfirmationTimeout() {
+    confirmationTimeout?.let { handler.removeCallbacks(it) }
+    val timeout = Runnable { stopOfferEffects() }
+    confirmationTimeout = timeout
+    handler.postDelayed(timeout, CONFIRMATION_TIMEOUT_MS)
+  }
+
+  private fun startOfferLoop(manager: NotificationManager): Boolean {
     val startId = alertStartId
     val player = MediaPlayer()
-    reminderPlayer = player
+    offerPlayer = player
     try {
-      player.setAudioAttributes(AudioAttributes.Builder()
-        .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
-        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-        .build())
+      player.setAudioAttributes(offerAudioAttributes())
       player.setDataSource(this, alertSound(this))
+      player.isLooping = true
       player.setOnPreparedListener {
-        if (reminderPlayer === it) {
-          if (alertStartId != startId || !TaxioWatchService.isEnabled(this) ||
-              TaxioAlertGate.isMuted(activeKey) ||
-              activeExpiryMs - System.currentTimeMillis() < 2500L ||
-              !manager.areNotificationsEnabled() ||
-              manager.activeNotifications.none { n -> n.id == NOTIFICATION_ID } ||
-              !canPlayLocalReminder(manager)) {
-            stopReminderPlayback()
+        if (offerPlayer === it) {
+          if (alertStartId != startId || !offerEffectsAllowed(manager) || !canPlayLocalOffer(manager)) {
+            stopOfferEffects()
           } else {
             try {
               it.start()
-              Log.i(TAG, "[TAXIO-NATIVE] OFFER_REMINDER_LOCAL request=" + activeRequestId)
+              startOfferVibration(manager)
+              Log.i(TAG, "[TAXIO-NATIVE] OFFER_LOOP_STARTED request=" + activeRequestId)
             } catch (_: IllegalStateException) {
-              stopReminderPlayback()
+              localSoundFailed = true
+              stopOfferEffects()
             }
           }
         }
       }
-      player.setOnCompletionListener { if (reminderPlayer === it) stopReminderPlayback() }
       player.setOnErrorListener { failed, _, _ ->
-        if (reminderPlayer === failed) stopReminderPlayback()
+        if (offerPlayer === failed) {
+          localSoundFailed = true
+          stopOfferEffects()
+        }
         true
       }
-      val timeout = Runnable { if (reminderPlayer === player) stopReminderPlayback() }
-      reminderTimeout = timeout
-      handler.postDelayed(timeout, 3000L)
       player.prepareAsync()
       return true
     } catch (_: Exception) {
-      stopReminderPlayback()
+      localSoundFailed = true
+      stopOfferEffects()
       return false
     }
   }
 
-  private fun stopReminderPlayback() {
-    reminderTimeout?.let { handler.removeCallbacks(it) }
-    reminderTimeout = null
-    val player = reminderPlayer
-    reminderPlayer = null
+  @Suppress("DEPRECATION")
+  private fun startOfferVibration(manager: NotificationManager) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    val channel = manager.getNotificationChannel(CHANNEL_ID) ?: return
+    if (!channel.shouldVibrate()) return
+    val vibrator = getSystemService(Vibrator::class.java) ?: return
+    if (!vibrator.hasVibrator()) return
+    val effect = VibrationEffect.createWaveform(OFFER_VIBRATION, 0)
+    try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        vibrator.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_NOTIFICATION))
+      } else {
+        vibrator.vibrate(effect, offerAudioAttributes())
+      }
+      offerVibrator = vibrator
+    } catch (_: SecurityException) {
+      // Audio remains available if vibration is disallowed.
+    }
+  }
+
+  private fun stopOfferEffects() {
+    confirmationTimeout?.let { handler.removeCallbacks(it) }
+    confirmationTimeout = null
+    val player = offerPlayer
+    offerPlayer = null
     player?.release()
+    stopOfferVibration()
+  }
+
+  private fun stopOfferVibration() {
+    val vibrator = offerVibrator
+    offerVibrator = null
+    vibrator?.cancel()
   }
 
   private fun finishAlert(reason: String) {
@@ -441,9 +477,9 @@ class TaxioAlertService : Service() {
   }
 
   private fun stopAlertResources() {
-    repeatPending = null
-    repeatsRemaining = 0
-    stopReminderPlayback()
+    activeNotification = null
+    localSoundFailed = false
+    stopOfferEffects()
     TaxioTripOverlay.hide()
     expiryRunnable?.let { handler.removeCallbacks(it) }
     expiryRunnable = null
@@ -469,7 +505,16 @@ class TaxioAlertService : Service() {
     private const val TAG = "TaxioNative"
     // Android preserves old channel settings; the old channel was intentionally silent.
     private const val CHANNEL_ID = "taxio-incoming-trips-v2"
+    private const val INITIAL_CHIME_MS = 2500L
+    private const val SYSTEM_REPEAT_MS = 5000L
+    private const val CONFIRMATION_TIMEOUT_MS = 8000L
     private val ALERT_VIBRATION = longArrayOf(0, 400, 180, 400, 180, 700)
+    private val OFFER_VIBRATION = longArrayOf(0, 400, 180, 400, 180, 700, 900)
+
+    private fun offerAudioAttributes() = AudioAttributes.Builder()
+      .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
+      .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+      .build()
     private const val NOTIFICATION_ID = 49049
     // Service callbacks and scoped stop requests are serialized on the UI looper.
     private var runningService: TaxioAlertService? = null
@@ -485,10 +530,7 @@ class TaxioAlertService : Service() {
         CHANNEL_ID, "Incoming taxi trips", NotificationManager.IMPORTANCE_HIGH
       ).apply {
         description = "Time-sensitive direct bookings and Rescue offers"
-        setSound(alertSound(context), AudioAttributes.Builder()
-          .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
-          .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-          .build())
+        setSound(alertSound(context), offerAudioAttributes())
         vibrationPattern = ALERT_VIBRATION
         enableVibration(true)
         lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
@@ -524,10 +566,10 @@ class TaxioAlertService : Service() {
       }
     }
 
-    fun repeatMatching(key: String) {
+    fun confirmMatching(key: String) {
       Handler(Looper.getMainLooper()).post {
         val service = runningService
-        if (service != null && service.activeKey == key) service.repeatIfPending()
+        if (service != null && service.activeKey == key) service.continueIfPending()
       }
     }
 
@@ -709,7 +751,7 @@ class TaxioWatchService : Service() {
     val tripKey = TaxioAlertGate.tripKey(alert.optString("booking_id"), alert.optString("rescue_request_id")) ?: key
     if (alert.optLong("expires_at_ms", 0L) <= System.currentTimeMillis() || TaxioAlertGate.isMuted(tripKey)) return false
     if (key == activeAlertKey) {
-      TaxioAlertService.repeatMatching(tripKey)
+      TaxioAlertService.confirmMatching(tripKey)
       return true
     }
 
