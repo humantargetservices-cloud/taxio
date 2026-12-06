@@ -1047,11 +1047,6 @@ export async function mountBookCompany(root, slug) {
         </div>
 
         <div id="bk-active-trip-slot"></div>
-        <p class="text-center text-xs text-slate-500 dark:text-slate-400">
-          <a href="/find-booking" class="font-semibold text-amber-800 underline-offset-2 hover:underline dark:text-amber-300">${escapeHtml(
-            tPassengerRecovery(getLocale()).findBooking || 'Find my booking'
-          )}</a>
-        </p>
 
         <div class="relative overflow-hidden rounded-3xl border border-slate-200/90 bg-white p-5 shadow-[0_20px_50px_rgba(15,23,42,0.08)] ring-1 ring-slate-900/[0.04] backdrop-blur-sm dark:border-slate-700/60 dark:bg-slate-900/70 dark:shadow-[0_20px_50px_rgba(0,0,0,0.45)] dark:ring-white/[0.06] sm:p-6">
           <div class="pointer-events-none absolute -right-20 -top-20 h-40 w-40 rounded-full bg-amber-400/10 blur-3xl"></div>
@@ -1080,7 +1075,10 @@ export async function mountBookCompany(root, slug) {
         </div>
 
         <div id="bk-trip-step" class="relative z-0 rounded-3xl border border-slate-200/90 bg-white p-5 shadow-[0_20px_50px_rgba(15,23,42,0.08)] ring-1 ring-slate-900/[0.04] backdrop-blur-sm dark:border-slate-700/60 dark:bg-slate-900/70 dark:shadow-[0_20px_50px_rgba(0,0,0,0.4)] dark:ring-white/[0.05] sm:p-6">
-          <p class="text-[10px] font-bold uppercase tracking-[0.16em] text-amber-600/90 dark:text-amber-400/75">${escapeHtml(tb.tripEyebrow)}</p>
+          <div class="flex flex-wrap items-center justify-between gap-x-3">
+            <h2 class="text-[10px] font-bold uppercase tracking-[0.16em] text-amber-700 dark:text-amber-400/90">${escapeHtml(tb.tripEyebrow)}</h2>
+            <a href="/find-booking" class="ml-auto inline-flex min-h-11 items-center rounded-md text-xs font-semibold text-amber-800 underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-500 dark:text-amber-300">${escapeHtml(tPassengerRecovery(getLocale()).findBooking || 'Find my booking')}</a>
+          </div>
           ${isDemo ? `<div class="mb-1 rounded-xl border border-amber-400/35 bg-amber-50 px-3 py-2.5 text-xs font-medium leading-snug text-amber-950 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-50">${escapeHtml(tb.demoRibbon)}</div>` : ''}
           <div class="mt-5 space-y-6">
             ${serviceSectionHtml}
