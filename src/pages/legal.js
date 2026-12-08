@@ -279,10 +279,46 @@ ${CONTACT_BODY}`,
   },
 }
 
+const ACCOUNT_DELETION_COPY = {
+  "en": {
+    "title": "Delete your TAXIO account",
+    "intro": "You can request deletion of your TAXIO account and its associated data without signing in. Send your request from the email address linked to your TAXIO account and include your company name, if applicable. Do not send your password.",
+    "button": "Email an account deletion request",
+    "subject": "TAXIO account deletion",
+    "details": "We may verify your identity before processing your request. After verification, we delete the account and associated data we hold, except records we must keep to meet legal obligations. If we must keep any records, we will explain what we keep, why, and for how long."
+  },
+  "nl": {
+    "title": "Je TAXIO-account verwijderen",
+    "intro": "Je kunt je TAXIO-account en de bijbehorende gegevens laten verwijderen zonder in te loggen. Stuur je verzoek vanaf het e-mailadres van je TAXIO-account en vermeld indien van toepassing je bedrijfsnaam. Stuur je wachtwoord niet mee.",
+    "button": "Stuur je verzoek tot accountverwijdering",
+    "subject": "TAXIO-account verwijderen",
+    "details": "We kunnen je identiteit controleren voordat we je verzoek behandelen. Na controle verwijderen we je account en de bijbehorende gegevens die we bewaren, behalve gegevens die we wettelijk moeten bijhouden. Als we gegevens moeten bijhouden, leggen we uit welke, waarom en hoelang."
+  },
+  "fr": {
+    "title": "Supprimer votre compte TAXIO",
+    "intro": "Vous pouvez demander la suppression de votre compte TAXIO et des données associées sans vous connecter. Envoyez votre demande depuis l’adresse e-mail liée au compte et indiquez le nom de votre entreprise, le cas échéant. N’envoyez pas votre mot de passe.",
+    "button": "Envoyer une demande de suppression de compte",
+    "subject": "Suppression du compte TAXIO",
+    "details": "Nous pouvons vérifier votre identité avant de traiter la demande. Après vérification, nous supprimons le compte et les données associées que nous détenons, sauf les données que la loi nous oblige à conserver. Si des données doivent être conservées, nous précisons lesquelles, pourquoi et pendant combien de temps."
+  }
+}
+
+function accountDeletionHtml(locale) {
+  const copy = ACCOUNT_DELETION_COPY[locale]
+  const href = `mailto:${encodeURIComponent(OPERATOR_LEGAL_EMAIL)}?subject=${encodeURIComponent(copy.subject)}`
+  return `<section id="delete-account" aria-labelledby="delete-account-title" class="mb-6 rounded-xl border border-slate-200 p-4 dark:border-slate-700">
+  <h2 id="delete-account-title" class="mb-2 text-lg font-bold text-slate-900 dark:text-white">${escapeHtml(copy.title)}</h2>
+  <p class="mb-3 text-gray-600 dark:text-gray-400">${escapeHtml(copy.intro)}</p>
+  <p class="mb-3"><a href="${href}" class="font-semibold text-blue-700 underline dark:text-yellow-400">${escapeHtml(copy.button)}: ${escapeHtml(OPERATOR_LEGAL_EMAIL)}</a></p>
+  <p class="text-gray-600 dark:text-gray-400">${escapeHtml(copy.details)}</p>
+</section>`
+}
+
 const PRIVACY = {
   en: {
     title: 'Privacy Policy',
     html: `<h2 class="mb-3 text-lg font-bold text-slate-900 dark:text-white">1. Introduction</h2>
+${accountDeletionHtml('en')}
 ${PRIVACY_BODY}`,
     back: 'Back to Home',
   },
@@ -290,6 +326,7 @@ ${PRIVACY_BODY}`,
     title: 'Politique de Confidentialité',
     html: `<p class="mb-4 text-sm text-gray-500 dark:text-gray-400">Version anglaise (informative) — traduction juridique à prévoir si nécessaire.</p>
 <h2 class="mb-3 text-lg font-bold text-slate-900 dark:text-white">1. Introduction</h2>
+${accountDeletionHtml('fr')}
 ${PRIVACY_BODY}`,
     back: "Retour à l'accueil",
   },
@@ -297,6 +334,7 @@ ${PRIVACY_BODY}`,
     title: 'Privacybeleid',
     html: `<p class="mb-4 text-sm text-gray-500 dark:text-gray-400">Engelse versie (informatief) — juridische vertaling kan later worden toegevoegd.</p>
 <h2 class="mb-3 text-lg font-bold text-slate-900 dark:text-white">1. Introduction</h2>
+${accountDeletionHtml('nl')}
 ${PRIVACY_BODY}`,
     back: 'Terug naar home',
   },
