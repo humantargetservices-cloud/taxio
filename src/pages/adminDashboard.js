@@ -1,3 +1,4 @@
+import { beginAdminDashboardMount, boundedAdminRead, makeAdminCoreLoader } from '../lib/adminDashboardLoading.js'
 import { navigate } from '../nav.js'
 import {
   getSession,
@@ -353,93 +354,58 @@ function whatsappDraftUrl(phoneDigits, message) {
   return `https://web.whatsapp.com/send?phone=${phoneDigits}&text=${encoded}`
 }
 
-export async function mountAdminDashboard(root) {
+const readAdminCore = makeAdminCoreLoader({
+  listAllCompaniesForAdmin, fetchPlatformRescueFlag, countAllCarsAdmin, countCarsByCompanyIdsAdmin,
+  listBookingRequestsForAdmin, listAbuseRateEventsForAdmin,
+})
+
+export async function mountAdminDashboard(root, options = {}) {
   if (new URLSearchParams(window.location.search).get('view') === 'worklist') {
     try {
       const { mountAdminDashboard: mountWorklist } = await import('./adminDashboardWorklist.js')
-      await mountWorklist(root)
+      await mountWorklist(root, options)
       return
     } catch (error) {
       console.error('[admin-worklist] using classic dashboard', error)
     }
   }
 
-  root.innerHTML = `<div class="min-h-screen flex flex-col items-center justify-center bg-violet-950/20">
+  const path = window.location.pathname
+  const isCurrent = beginAdminDashboardMount(root, () => window.location.pathname === path)
+  const requestedTab = adminState.tab
+  if (!root.querySelector('[data-admin-loaded]')) root.innerHTML = `<div class="min-h-screen flex flex-col items-center justify-center bg-violet-950/20">
     <div class="h-10 w-10 animate-pulse rounded-full border-2 border-violet-300 border-t-violet-600"></div>
     <p class="mt-3 text-sm text-gray-500">Loading…</p>
   </div>`
 
   const session = await getSession()
+  if (!isCurrent()) return
   if (!session) {
     navigate('/admin/login')
     return
   }
 
   const admin = await isPlatformAdmin(session.user)
+  if (!isCurrent()) return
   if (!admin) {
     navigate('/admin/login')
     return
   }
 
-  let companies = []
-  let companiesLoadError = false
-  let platformRescue = { known: false, enabled: false, missing: false }
-  let totalCars = 0
-  let carMap = {}
-  let recentBookings = []
-  let abuseEvents = []
-  let analyticsCompanies = []
-  let analyticsError = null
   const ta = tAdminAnalytics(getLocale())
   const td = tAdminDashboard(getLocale())
-  try {
-    companies = await listAllCompaniesForAdmin()
-  } catch {
-    companies = []
-    companiesLoadError = true
-  }
-  try {
-    platformRescue = await fetchPlatformRescueFlag()
-  } catch {
-    platformRescue = { known: false, enabled: false, missing: false }
-  }
-  try {
-    totalCars = await countAllCarsAdmin()
-  } catch {
-    totalCars = 0
-  }
-  try {
-    carMap = await countCarsByCompanyIdsAdmin()
-  } catch {
-    carMap = {}
-  }
-  try {
-    recentBookings = await listBookingRequestsForAdmin()
-  } catch {
-    recentBookings = []
-  }
-  try {
-    abuseEvents = await listAbuseRateEventsForAdmin(24)
-  } catch {
-    abuseEvents = []
-  }
+  const trafficTask = requestedTab === 'analytics'
+    ? boundedAdminRead(() => fetchAdminCompanyAnalytics(adminState.analyticsRange), null)
+    : Promise.resolve({ companies: [], error: null })
 
-  const tabPrefetch = adminState.tab
-  if (tabPrefetch === 'analytics') {
-    try {
-      const { companies: rows, error } = await fetchAdminCompanyAnalytics(adminState.analyticsRange)
-      if (error) {
-        analyticsError = error.message || 'Failed to load analytics.'
-        analyticsCompanies = []
-      } else {
-        analyticsCompanies = rows || []
-      }
-    } catch (e) {
-      analyticsError = e?.message || 'Failed to load analytics.'
-      analyticsCompanies = []
-    }
-  }
-
+  const [core, traffic] = await Promise.all([
+    readAdminCore(session.user?.id, options.reuseCore === true),
+    trafficTask,
+  ])
+  if (!isCurrent()) return
+  const { companies, companiesLoadError, platformRescue, totalCars, carMap, recentBookings, abuseEvents, partial } = core
+  const analyticsCompanies = traffic?.companies || []
+  const analyticsError = traffic?.error?.message || (!traffic ? 'Failed to load analytics.' : null)
   const pending = companies.filter((c) => c.status === 'pending')
   const active = companies.filter((c) => c.status === 'approved')
   const suspended = companies.filter((c) => c.status === 'suspended')
@@ -1228,7 +1194,7 @@ export async function mountAdminDashboard(root) {
     : ''
 
   root.innerHTML = `
-    <div class="min-h-screen bg-slate-100 pb-16">
+    <div data-admin-loaded class="min-h-screen bg-slate-100 pb-16">
       <header class="border-b border-slate-800/60 bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 px-4 py-6 shadow-xl">
         <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4">
           <div class="flex items-center gap-3">
@@ -1253,6 +1219,7 @@ export async function mountAdminDashboard(root) {
             ? `<div class="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-800">${escapeHtml(td.loadError)}</div>`
             : ''
         }
+        ${partial ? '<p class="mb-3 rounded-lg border border-amber-200 bg-amber-50 p-2 text-sm text-amber-900" role="status">Some dashboard counters did not load. Do not treat blank or zero counters as confirmed.</p>' : ''}
         ${
           warningBadges
             ? `<div class="mb-4 flex flex-wrap gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3">${warningBadges}</div>`
@@ -1431,21 +1398,21 @@ export async function mountAdminDashboard(root) {
   root.querySelectorAll('[data-adm-tab]').forEach((b) => {
     b.addEventListener('click', () => {
       adminState.tab = b.getAttribute('data-adm-tab')
-      mountAdminDashboard(root)
+      mountAdminDashboard(root, { reuseCore: true })
     })
   })
 
   root.querySelectorAll('[data-adm-analytics-range]').forEach((b) => {
     b.addEventListener('click', () => {
       adminState.analyticsRange = b.getAttribute('data-adm-analytics-range')
-      mountAdminDashboard(root)
+      mountAdminDashboard(root, { reuseCore: true })
     })
   })
 
   root.querySelectorAll('[data-adm-analytics-sort]').forEach((b) => {
     b.addEventListener('click', () => {
       adminState.analyticsSort = b.getAttribute('data-adm-analytics-sort')
-      mountAdminDashboard(root)
+      mountAdminDashboard(root, { reuseCore: true })
     })
   })
 
@@ -1454,7 +1421,7 @@ export async function mountAdminDashboard(root) {
     clearTimeout(activeSearchTimer)
     activeSearchTimer = setTimeout(() => {
       adminState.activeSearch = e.target.value
-      mountAdminDashboard(root)
+      mountAdminDashboard(root, { reuseCore: true })
     }, 280)
   })
 
@@ -1463,7 +1430,7 @@ export async function mountAdminDashboard(root) {
     clearTimeout(analyticsSearchTimer)
     analyticsSearchTimer = setTimeout(() => {
       adminState.analyticsSearch = e.target.value
-      mountAdminDashboard(root)
+      mountAdminDashboard(root, { reuseCore: true })
     }, 280)
   })
 

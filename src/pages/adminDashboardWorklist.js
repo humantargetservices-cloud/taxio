@@ -1,3 +1,4 @@
+import { beginAdminDashboardMount, boundedAdminRead, makeAdminCoreLoader } from '../lib/adminDashboardLoading.js'
 import { navigate } from '../nav.js'
 import {
   getSession,
@@ -362,89 +363,56 @@ function whatsappDraftUrl(phoneDigits, message) {
   return `https://web.whatsapp.com/send?phone=${phoneDigits}&text=${encoded}`
 }
 
-export async function mountAdminDashboard(root) {
-  root.innerHTML = `<div class="min-h-screen flex flex-col items-center justify-center bg-violet-950/20">
+const readAdminCore = makeAdminCoreLoader({
+  listAllCompaniesForAdmin, fetchPlatformRescueFlag, countAllCarsAdmin, countCarsByCompanyIdsAdmin,
+  listBookingRequestsForAdmin, listAbuseRateEventsForAdmin,
+})
+
+export async function mountAdminDashboard(root, options = {}) {
+  const path = window.location.pathname
+  const isCurrent = beginAdminDashboardMount(root, () => window.location.pathname === path)
+  const requestedTab = adminState.tab
+  if (!root.querySelector('[data-admin-loaded]')) root.innerHTML = `<div class="min-h-screen flex flex-col items-center justify-center bg-violet-950/20">
     <div class="h-10 w-10 animate-pulse rounded-full border-2 border-violet-300 border-t-violet-600"></div>
     <p class="mt-3 text-sm text-gray-500">Loading…</p>
   </div>`
 
   const session = await getSession()
+  if (!isCurrent()) return
   if (!session) {
     navigate('/admin/login')
     return
   }
 
   const admin = await isPlatformAdmin(session.user)
+  if (!isCurrent()) return
   if (!admin) {
     navigate('/admin/login')
     return
   }
 
-  let companies = []
-  let companiesLoadError = false
-  let platformRescue = { known: false, enabled: false, missing: false }
-  let totalCars = 0
-  let carMap = {}
-  let recentBookings = []
-  let abuseEvents = []
-  let analyticsCompanies = []
-  let analyticsError = null
   const ta = tAdminAnalytics(getLocale())
   const td = tAdminDashboard(getLocale())
-  try {
-    companies = await listAllCompaniesForAdmin()
-  } catch {
-    companies = []
-    companiesLoadError = true
-  }
-  try {
-    platformRescue = await fetchPlatformRescueFlag()
-  } catch {
-    platformRescue = { known: false, enabled: false, missing: false }
-  }
-  try {
-    totalCars = await countAllCarsAdmin()
-  } catch {
-    totalCars = 0
-  }
-  try {
-    carMap = await countCarsByCompanyIdsAdmin()
-  } catch {
-    carMap = {}
-  }
-  try {
-    recentBookings = await listBookingRequestsForAdmin()
-  } catch {
-    recentBookings = []
-  }
-  try {
-    abuseEvents = await listAbuseRateEventsForAdmin(24)
-  } catch {
-    abuseEvents = []
-  }
+  const trafficTask = requestedTab === 'analytics'
+    ? boundedAdminRead(() => fetchAdminCompanyAnalytics(adminState.analyticsRange), null)
+    : Promise.resolve({ companies: [], error: null })
 
-  const tabPrefetch = adminState.tab
-  if (tabPrefetch === 'analytics') {
-    try {
-      const { companies: rows, error } = await fetchAdminCompanyAnalytics(adminState.analyticsRange)
-      if (error) {
-        analyticsError = error.message || 'Failed to load analytics.'
-        analyticsCompanies = []
-      } else {
-        analyticsCompanies = rows || []
-      }
-    } catch (e) {
-      analyticsError = e?.message || 'Failed to load analytics.'
-      analyticsCompanies = []
-    }
-  }
-
-  // Only the protected admin views request this data. No booking or dispatch
-  // operation is performed. Fail closed: never turn an API error into zero rides.
-  const rideReport = ['active', 'analytics'].includes(tabPrefetch)
-    ? await fetchAdminRideWorklist(tabPrefetch === 'analytics' ? adminState.analyticsRange : 'all').catch(() => null)
+  // Ride summaries only enrich this view. The admin controls are usable even
+  // if the all-time report is slow or down.
+  const rideTask = ['active', 'analytics'].includes(requestedTab)
+    ? boundedAdminRead(() => fetchAdminRideWorklist(requestedTab === 'analytics' ? adminState.analyticsRange : 'all'), null)
     : null
-  const rideMap = new Map((rideReport?.companies || []).map((r) => [r.company_id, r]))
+  let ridePending = Boolean(rideTask)
+  const rideMap = new Map()
+
+  const [core, traffic] = await Promise.all([
+    readAdminCore(session.user?.id, options.reuseCore === true, requestedTab === 'analytics' || requestedTab === 'requests'),
+    trafficTask,
+  ])
+  if (!isCurrent()) return
+  const { companies, companiesLoadError, platformRescue, totalCars, carMap, recentBookings, abuseEvents, partial } = core
+  const analyticsCompanies = traffic?.companies || []
+  const analyticsError = traffic?.error?.message || (!traffic ? 'Failed to load analytics.' : null)
   const companyNames = new Map(companies.map((c) => [c.id, c.name]))
   const pending = companies.filter((c) => c.status === 'pending')
   const active = companies.filter((c) => c.status === 'approved')
@@ -674,7 +642,7 @@ export async function mountAdminDashboard(root) {
                   `<option value="${key}" ${adminState.worklistFilter===key?'selected':''}>${label}</option>`).join('')}
               </select>
             </div>
-            ${rideReport?'':'<p class="mt-2 text-xs text-amber-800" role="status">Ride reporting unavailable. Company tools still work; no totals have been estimated.</p>'}
+            <p class="mt-2 text-xs text-slate-600" id="adm-worklist-report-status" role="status">Loading ride totals. Company tools are available now.</p>
           </div>
           <div class="hidden grid-cols-3 gap-3 bg-slate-50 px-4 py-2 text-xs font-semibold uppercase tracking-wide text-slate-600 sm:grid"><span>Company</span><span>Next action</span><span>Follow-up</span></div>
           <ul id="adm-worklist-rows"></ul>
@@ -1265,7 +1233,16 @@ export async function mountAdminDashboard(root) {
     : ''
 
   const systemStats = tab === 'analytics'
-  const metrics = rideReport?.totals
+  const reportMarkup = (rideReport) => {
+    const metrics = rideReport?.totals
+    return `      <p class="text-sm text-slate-700">${metrics
+        ? `${metrics.requested} requested · ${metrics.completed} completed · ${metrics.viaRescue} completed via Rescue · ${metrics.unassignedCompletion} completion(s) without verified company credit`
+        : 'Ride reporting is not available for this period.'}</p>
+      ${rideReport?.sources ? `<div class="mt-2 overflow-x-auto"><table class="w-full text-left text-sm"><thead><tr class="text-slate-700"><th scope="col">Booking source</th><th scope="col">Requested</th><th scope="col">Completed</th></tr></thead><tbody>
+        ${Object.entries(SOURCE_LABELS).map(([k,label])=>`<tr class="border-t border-slate-100"><th scope="row" class="py-1 font-medium">${label}</th><td>${Number(rideReport.sources.requested?.[k])||0}</td><td>${Number(rideReport.sources.completed?.[k])||0}</td></tr>`).join('')}
+      </tbody></table></div>` : ''}
+      <p class="mt-1 text-xs text-slate-600">Ride totals use the request date. Older or untagged rides remain Unknown. These are campaign tags, not proof of Google Ads spend. Device-confirmed missed alerts are not available. Website clicks below are engagement, not rides.</p>`
+  }
   const analyticsTools = `<div class="mt-4 rounded-xl border border-slate-200 bg-white p-4">
     <div class="flex flex-wrap items-center gap-3">
       <button type="button" data-adm-tab="analytics" class="${admBtnSecondary()}">Ride &amp; website analytics</button>
@@ -1273,17 +1250,11 @@ export async function mountAdminDashboard(root) {
     </div>
     ${tab === 'analytics' ? `<div class="mt-3 border-t border-slate-100 pt-3">
       <h2 class="font-semibold">Recorded rides</h2>
-      <p class="text-sm text-slate-700">${metrics
-        ? `${metrics.requested} requested · ${metrics.completed} completed · ${metrics.viaRescue} completed via Rescue · ${metrics.unassignedCompletion} completion(s) without verified company credit`
-        : 'Ride reporting is not available for this period.'}</p>
-      ${rideReport?.sources ? `<div class="mt-2 overflow-x-auto"><table class="w-full text-left text-sm"><thead><tr class="text-slate-700"><th scope="col">Booking source</th><th scope="col">Requested</th><th scope="col">Completed</th></tr></thead><tbody>
-        ${Object.entries(SOURCE_LABELS).map(([k,label])=>`<tr class="border-t border-slate-100"><th scope="row" class="py-1 font-medium">${label}</th><td>${Number(rideReport.sources.requested?.[k])||0}</td><td>${Number(rideReport.sources.completed?.[k])||0}</td></tr>`).join('')}
-      </tbody></table></div>` : ''}
-      <p class="mt-1 text-xs text-slate-600">Ride totals use the request date. Older or untagged rides remain Unknown. These are campaign tags, not proof of Google Ads spend. Device-confirmed missed alerts are not available. Website clicks below are engagement, not rides.</p>
+      <div id="adm-recorded-rides" role="status"><p class="text-sm text-slate-600">Loading ride totals…</p></div>
     </div>` : '<p class="mt-2 text-xs text-slate-600">Existing plan values are estimates, not money invoiced or collected.</p>'}
   </div>`
   root.innerHTML = `
-    <div class="min-h-screen bg-slate-100 pb-16">
+    <div data-admin-loaded class="min-h-screen bg-slate-100 pb-16">
       <header class="border-b border-slate-800/60 bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 px-4 py-6 shadow-xl">
         <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4">
           <div class="flex items-center gap-3">
@@ -1308,6 +1279,7 @@ export async function mountAdminDashboard(root) {
             ? `<div class="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-800">${escapeHtml(td.loadError)}</div>`
             : ''
         }
+        ${partial ? '<p class="mb-3 rounded-lg border border-amber-200 bg-amber-50 p-2 text-sm text-amber-900" role="status">Some dashboard counters did not load. Do not treat blank or zero counters as confirmed.</p>' : ''}
         ${
           warningBadges
             ? `<div class="mb-4 flex flex-wrap gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3">${warningBadges}</div>`
@@ -1485,24 +1457,30 @@ export async function mountAdminDashboard(root) {
   root.querySelectorAll('[data-adm-tab]').forEach((b) => {
     b.addEventListener('click', () => {
       adminState.tab = b.getAttribute('data-adm-tab')
-      mountAdminDashboard(root)
+      mountAdminDashboard(root, { reuseCore: true })
     })
   })
 
   root.querySelectorAll('[data-adm-analytics-range]').forEach((b) => {
     b.addEventListener('click', () => {
       adminState.analyticsRange = b.getAttribute('data-adm-analytics-range')
-      mountAdminDashboard(root)
+      mountAdminDashboard(root, { reuseCore: true })
     })
   })
 
   root.querySelectorAll('[data-adm-analytics-sort]').forEach((b) => {
     b.addEventListener('click', () => {
       adminState.analyticsSort = b.getAttribute('data-adm-analytics-sort')
-      mountAdminDashboard(root)
+      mountAdminDashboard(root, { reuseCore: true })
     })
   })
 
+  if (tab === 'analytics' && rideTask) {
+    const panel = root.querySelector('#adm-recorded-rides')
+    rideTask.then((report) => {
+      if (isCurrent() && panel?.isConnected) panel.innerHTML = reportMarkup(report)
+    })
+  }
   if (tab === 'active') {
     const list = root.querySelector('#adm-worklist-rows')
     const peek = root.querySelector('#adm-worklist-peek')
@@ -1516,12 +1494,12 @@ export async function mountAdminDashboard(root) {
     const draw = (focus = false) => {
       const followups = readWorklistFollowups(store, uid)
       const r = renderWorklistRows([...active, ...suspended], rideMap, followups, {
-        chosenId:adminState.selectedCompanyId, filter:adminState.worklistFilter, search:search.value, today,
+        chosenId:adminState.selectedCompanyId, filter:adminState.worklistFilter, search:search.value, today, ridePending,
       })
       adminState.selectedCompanyId = r.selected
       list.innerHTML = r.html
       const company = companies.find((c) => c.id === r.selected)
-      peek.innerHTML = renderCompanyQuickPanel(company, rideMap.get(r.selected), followups.get(r.selected), today, companyNames)
+      peek.innerHTML = renderCompanyQuickPanel(company, rideMap.get(r.selected), followups.get(r.selected), today, companyNames, ridePending)
       if (focus) list.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true})
     }
     details?.addEventListener('toggle', () => { adminState.companyTableOpen = details.open })
@@ -1544,13 +1522,13 @@ export async function mountAdminDashboard(root) {
       const company = companies.find((c) => c.id === adminState.selectedCompanyId)
       if (!action || !company) return
       if (action === 'edit') { openEditCompany(company); return }
-      if (action === 'plan') { adminState.tab = 'subscriptions'; mountAdminDashboard(root); return }
+      if (action === 'plan') { adminState.tab = 'subscriptions'; mountAdminDashboard(root, { reuseCore: true }); return }
       if (action === 'draft') {
         adminState.commAudience = company.status === 'suspended' ? 'inactive' : 'approved'
         adminState.commSearch = ''
         adminState.commSelected = [company.id]
         adminState.tab = 'communication'
-        mountAdminDashboard(root)
+        mountAdminDashboard(root, { reuseCore: true })
         return
       }
       if (action !== 'follow' && action !== 'contact') return
@@ -1583,7 +1561,20 @@ export async function mountAdminDashboard(root) {
         root.querySelector('#adm-worklist-error').textContent = 'This browser did not save the follow-up.'
       }
     })
-    if (list && peek && search) draw()
+    if (list && peek && search) {
+      draw()
+      rideTask?.then((report) => {
+        if (!isCurrent() || !list.isConnected) return
+        ridePending = false
+        for (const row of report?.companies || []) rideMap.set(row.company_id, row)
+        const status = root.querySelector('#adm-worklist-report-status')
+        if (status) {
+          status.hidden = Boolean(report)
+          status.textContent = report ? '' : 'Ride reporting unavailable. Company tools still work; no totals have been estimated.'
+        }
+        draw(list.contains(document.activeElement))
+      })
+    }
   }
 
   let analyticsSearchTimer
@@ -1591,7 +1582,7 @@ export async function mountAdminDashboard(root) {
     clearTimeout(analyticsSearchTimer)
     analyticsSearchTimer = setTimeout(() => {
       adminState.analyticsSearch = e.target.value
-      mountAdminDashboard(root)
+      mountAdminDashboard(root, { reuseCore: true })
     }, 280)
   })
 

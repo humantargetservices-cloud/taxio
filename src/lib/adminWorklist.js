@@ -68,7 +68,7 @@ function valueCell(label, value) {
 function opButton(action, label, title = '') {
   return `<button type="button" class="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-semibold text-slate-700 hover:bg-slate-50" data-worklist-action="${e(action)}" title="${e(title)}">${e(label)}</button>`
 }
-export function renderWorklistRows(entries, rides, followups, {chosenId = '', filter = 'all', search = '', today = currentDayLocal()} = {}) {
+export function renderWorklistRows(entries, rides, followups, {chosenId = '', filter = 'all', search = '', today = currentDayLocal(), ridePending = false} = {}) {
   const needle = search.trim().toLocaleLowerCase()
   const rank = {due:0,subscription:1,setup:2,monitor:3,unavailable:4,suspended:5}
   const matching = entries.map((c) => ({c, r: rides.get(c.id), f: followups.get(c.id)}))
@@ -83,17 +83,18 @@ export function renderWorklistRows(entries, rides, followups, {chosenId = '', fi
     <li class="border-t border-slate-100">
       <button type="button" data-worklist-id="${e(c.id)}" aria-pressed="${c.id === selected}" class="grid w-full grid-cols-1 gap-1 border-l-4 px-3 py-3 text-left hover:bg-teal-50/60 sm:grid-cols-3 sm:gap-3 ${c.id===selected?'border-teal-700 bg-teal-50':'border-transparent'}">
         <span class="min-w-0 break-words"><span class="block font-semibold text-slate-950">${e(c.name)}</span><span class="text-xs text-slate-600">${e([c.city,c.vat_number].filter(Boolean).join(' · ') || c.slug || '—')}</span></span>
-        <span class="min-w-0 text-sm font-medium text-slate-800">${e(reason[1])}<span class="block text-xs font-normal text-slate-600">${r ? e(r.fulfilled + ' fulfilled · ' + r.requested + ' requested') : 'No verified trip totals'}</span></span>
+        <span class="min-w-0 text-sm font-medium text-slate-800">${e(ridePending && reason[0]==='unavailable' ? 'Loading ride totals…' : reason[1])}<span class="block text-xs font-normal text-slate-600">${r ? e(r.fulfilled + ' fulfilled · ' + r.requested + ' requested') : ridePending ? 'Checking recorded rides' : 'No verified trip totals'}</span></span>
         <span class="text-sm text-slate-700"><span class="sm:hidden">Follow-up: </span>${e(dateLabel(f?.due,today))}</span>
       </button>
     </li>`).join('')
   return {selected, html:html || '<li class="px-4 py-6 text-sm text-slate-600">No matching companies.</li>'}
 }
 
-export function renderCompanyQuickPanel(c, rides, followup, today = currentDayLocal(), names = new Map()) {
+export function renderCompanyQuickPanel(c, rides, followup, today = currentDayLocal(), names = new Map(), ridePending = false) {
   if (!c) return '<p class="p-5 text-sm text-slate-600">Select a company to review its details.</p>'
   const eligible = c.status === 'approved' && rides?.fulfilled >= SUBSCRIPTION_REVIEW_MIN
-  const reason = worklistReason(c, rides, followup, today)[1]
+  const [reasonKey, reasonValue] = worklistReason(c, rides, followup, today)
+  const reason = ridePending && reasonKey==='unavailable' ? 'Loading ride totals…' : reasonValue
   const contacts = `<dl class="grid grid-cols-2 gap-2">${valueCell('Email',c.email||'—')}${valueCell('Phone',c.phone||'—')}${valueCell('Company VAT / BTW',c.vat_number||'—')}${valueCell('Account',c.status||'—')}</dl>`
   const snapshot = `<dl class="grid grid-cols-3 gap-2">${valueCell('Requested',rides?.requested??'Unknown')}${valueCell('Fulfilled',rides?.fulfilled??'Unknown')}${valueCell('Via Rescue',rides?.rescueFulfilled??'Unknown')}</dl>`
   const history = rides?.recent?.map((t) => {
