@@ -1,3 +1,4 @@
+import { readAdminRideWorklist } from './_adminRideWorklist.js'
 import { ensurePlatformAdminFromBearer } from './_adminAuth.js'
 import { json, makeSupabaseServiceClient, validateSupabaseServiceEnv } from './_utils.js'
 
@@ -70,6 +71,17 @@ export default async function handler(req, res) {
           : req.body || {}
         : {}
     const range = parseRange(query.range || body.range)
+    if (req.method === 'GET' && query.metric === 'rides') {
+      res.setHeader('Cache-Control', 'private, no-store')
+      try {
+        const exclusions = String(process.env.TAXIO_ADMIN_EXCLUDED_COMPANIES || '')
+          .toLowerCase().split(',').map((x) => x.trim()).filter(Boolean)
+        const worklist = await readAdminRideWorklist(supabase, range.since, exclusions)
+        return json(res, 200, { ok: true, range: range.key, ...worklist })
+      } catch {
+        return json(res, 503, { error: 'Ride reporting is unavailable. No totals were estimated.' })
+      }
+    }
 
     let evQuery = supabase
       .from('company_analytics_events')

@@ -19,6 +19,7 @@ import {
   adminSendCommunicationEmail,
   devCleanupTestCompanies,
   fetchAdminCompanyAnalytics,
+  fetchAdminRideWorklist,
 } from '../lib/api.js'
 import { slugFromCompanyName } from '../lib/slug.js'
 import { isPlatformAdmin, signOutEverywhere } from '../lib/auth.js'
@@ -28,9 +29,17 @@ import { taxioLogoImg } from '../lib/taxioLogo.js'
 import { absolutePublicBookingUrl } from '../lib/tenant.js'
 import { getLocale } from '../lib/locale.js'
 import { tAdminAnalytics, tAdminDashboard } from '../i18n.js'
+import {
+  currentDayLocal, readWorklistFollowups, saveWorklistFollowup,
+  renderWorklistRows, renderCompanyQuickPanel,
+} from '../lib/adminWorklist.js'
+
 
 const adminState = {
-  tab: 'requests',
+  tab: 'active',
+  selectedCompanyId: '',
+  worklistFilter: 'all',
+  companyTableOpen: false,
   editBaseline: null,
   analyticsRange: '30d',
   analyticsSort: 'whatsapp',
@@ -300,17 +309,6 @@ function fillCommTemplate(company, template, origin) {
     .replaceAll('{city}', company.city || '—')
 }
 
-function monthlyRevenueEuro(companies, carMap) {
-  let total = 0
-  for (const c of companies) {
-    if (c.status !== 'approved') continue
-    const n = carMap[c.id] || 0
-    const base = c.subscription_plan === 'premium' ? 50 : 30
-    total += base + 5 * n
-  }
-  return total
-}
-
 function planBadge(plan) {
   const p = plan === 'premium' ? 'Premium' : 'Basic'
   const cls =
@@ -430,10 +428,16 @@ export async function mountAdminDashboard(root) {
     }
   }
 
+  // Only the protected admin views request this data. No booking or dispatch
+  // operation is performed. Fail closed: never turn an API error into zero rides.
+  const rideReport = ['active', 'analytics'].includes(tabPrefetch)
+    ? await fetchAdminRideWorklist(tabPrefetch === 'analytics' ? adminState.analyticsRange : 'all').catch(() => null)
+    : null
+  const rideMap = new Map((rideReport?.companies || []).map((r) => [r.company_id, r]))
+  const companyNames = new Map(companies.map((c) => [c.id, c.name]))
   const pending = companies.filter((c) => c.status === 'pending')
   const active = companies.filter((c) => c.status === 'approved')
   const suspended = companies.filter((c) => c.status === 'suspended')
-  const revenue = monthlyRevenueEuro(companies, carMap)
   const regIpCounts = {}
   const bookingIpCounts = {}
   const bookingContactCounts = {}
@@ -508,7 +512,7 @@ export async function mountAdminDashboard(root) {
     })
 
   if (!['requests', 'active', 'subscriptions', 'analytics', 'communication'].includes(adminState.tab)) {
-    adminState.tab = 'requests'
+    adminState.tab = 'active'
   }
   if (!['7d', '30d', 'all'].includes(adminState.analyticsRange)) {
     adminState.analyticsRange = '30d'
@@ -526,9 +530,9 @@ export async function mountAdminDashboard(root) {
     adminState.commSubject = 'Update from TAXIO'
   }
   const tab = adminState.tab
-  const tabBtn = (id, label) =>
+  const tabBtn = (id, label, highlighted = false) =>
     `<button type="button" data-adm-tab="${id}" class="shrink-0 rounded-xl px-4 py-2.5 text-sm font-semibold transition ${
-      tab === id
+      (tab === id || highlighted)
         ? 'bg-slate-900 text-white shadow-md shadow-slate-900/20'
         : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
     }">${escapeHtml(label)}</button>`
@@ -590,7 +594,7 @@ export async function mountAdminDashboard(root) {
       </div>`
   } else if (tab === 'active') {
     const activeQ = (adminState.activeSearch || '').trim()
-    const activeFiltered = filterCompaniesBySearch([...active, ...suspended], activeQ)
+    const activeFiltered = [...active, ...suspended]
     const rows =
       activeFiltered.length === 0
         ? `<tr><td colspan="8">${admEmptyState(
@@ -645,6 +649,43 @@ export async function mountAdminDashboard(root) {
             })
             .join('')
     mainHtml = `
+      <div class="mb-4 grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]" id="adm-worklist">
+        <section class="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white">
+          <div class="p-4">
+            <h2 class="text-xl font-bold tracking-tight text-slate-950">Follow-up worklist</h2>
+            <p class="mt-1 text-sm text-slate-600">See who needs attention, why, and when to follow up.</p>
+            <div class="mt-3 flex flex-wrap items-center gap-2">
+              <input id="adm-worklist-search" type="search" value="${escapeHtml(activeQ)}" aria-label="Search company"
+                placeholder="Search name, city or BTW…" class="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+              <select id="adm-worklist-filter" aria-label="Follow-up filter" class="rounded-lg border border-slate-300 bg-white px-2 py-2 text-sm">
+                ${[['all','All companies'],['due','Follow-up due'],['subscription','Subscription review']].map(([key,label]) =>
+                  `<option value="${key}" ${adminState.worklistFilter===key?'selected':''}>${label}</option>`).join('')}
+              </select>
+            </div>
+            ${rideReport?'':'<p class="mt-2 text-xs text-amber-800" role="status">Ride reporting unavailable. Company tools still work; no totals have been estimated.</p>'}
+          </div>
+          <div class="hidden grid-cols-3 gap-3 bg-slate-50 px-4 py-2 text-xs font-semibold uppercase tracking-wide text-slate-600 sm:grid"><span>Company</span><span>Next action</span><span>Follow-up</span></div>
+          <ul id="adm-worklist-rows"></ul>
+        </section>
+        <aside id="adm-worklist-peek" aria-label="Selected company" class="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white"></aside>
+      </div>
+      <dialog id="adm-worklist-dialog" class="w-full max-w-md rounded-xl border border-slate-300 p-0 shadow-xl backdrop:bg-slate-950/40">
+        <form id="adm-worklist-form" class="space-y-3 p-5">
+          <h2 class="text-lg font-bold" id="adm-worklist-dialog-title">Set follow-up</h2>
+          <p class="text-sm text-slate-600">Dates are saved for your admin account on this browser only. No message or reminder is sent.</p>
+          <label class="block text-sm" id="adm-worklist-contact-field">Date contacted
+            <input id="adm-worklist-contact-date" type="date" class="block w-full rounded-lg border border-slate-300 p-2" />
+          </label>
+          <label class="block text-sm">Next follow-up (optional)
+            <input id="adm-worklist-due-date" type="date" class="block w-full rounded-lg border border-slate-300 p-2" />
+          </label>
+          <p class="text-sm text-red-700" id="adm-worklist-error" role="alert"></p>
+          <div class="flex gap-2"><button type="submit" class="${admBtnPrimary()}">Save</button>
+            <button type="button" class="${admBtnSecondary()}" id="adm-worklist-cancel">Cancel</button></div>
+        </form>
+      </dialog>
+      <details id="adm-company-table" ${adminState.companyTableOpen?'open':''} class="rounded-xl border border-slate-200 bg-white">
+      <summary class="cursor-pointer px-4 py-3 text-sm font-semibold">Company tools, booking links &amp; Rescue settings</summary>
       <div class="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm shadow-slate-900/5">
         ${admSectionHeader(td.activeTitle, td.activeSubtitle)}
         <div class="border-b border-slate-100 px-5 py-3 sm:px-6">
@@ -667,12 +708,6 @@ export async function mountAdminDashboard(root) {
             }
           </div>
         </div>
-        <div class="border-b border-slate-100 px-5 py-3 sm:px-6">
-          <div class="relative max-w-md">
-            <span class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400">${icon.search('h-4 w-4')}</span>
-            <input id="adm-active-search" type="search" value="${escapeHtml(activeQ)}" placeholder="${escapeHtml(td.searchCompanies)}" autocomplete="off" class="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-10 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900/10" />
-          </div>
-        </div>
         <div class="overflow-x-auto">
           <table class="w-full min-w-[900px] text-left text-sm">
             <thead class="bg-slate-50/80">
@@ -690,7 +725,7 @@ export async function mountAdminDashboard(root) {
             <tbody>${rows}</tbody>
           </table>
         </div>
-      </div>`
+      </div></details>`
   } else if (tab === 'subscriptions') {
     const premiumCount = active.filter((c) => c.subscription_plan === 'premium').length
     const basicCount = active.filter((c) => c.subscription_plan !== 'premium').length
@@ -1217,6 +1252,21 @@ export async function mountAdminDashboard(root) {
         </div>`
     : ''
 
+  const systemStats = tab === 'analytics'
+  const metrics = rideReport?.totals
+  const analyticsTools = `<div class="mt-4 rounded-xl border border-slate-200 bg-white p-4">
+    <div class="flex flex-wrap items-center gap-3">
+      <button type="button" data-adm-tab="analytics" class="${admBtnSecondary()}">Ride &amp; website analytics</button>
+      <button type="button" data-adm-tab="subscriptions" class="${admBtnSecondary()}">Company plans &amp; billing</button>
+    </div>
+    ${tab === 'analytics' ? `<div class="mt-3 border-t border-slate-100 pt-3">
+      <h2 class="font-semibold">Recorded rides</h2>
+      <p class="text-sm text-slate-700">${metrics
+        ? `${metrics.requested} requested · ${metrics.completed} completed · ${metrics.viaRescue} completed via Rescue · ${metrics.unassignedCompletion} completion(s) without verified company credit`
+        : 'Ride reporting is not available for this period.'}</p>
+      <p class="mt-1 text-xs text-slate-600">Ride totals use the request date. Source and device-confirmed missed alerts are not available. Website clicks below are engagement, not rides.</p>
+    </div>` : '<p class="mt-2 text-xs text-slate-600">Existing plan values are estimates, not money invoiced or collected.</p>'}
+  </div>`
   root.innerHTML = `
     <div class="min-h-screen bg-slate-100 pb-16">
       <header class="border-b border-slate-800/60 bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 px-4 py-6 shadow-xl">
@@ -1247,9 +1297,9 @@ export async function mountAdminDashboard(root) {
             ? `<div class="mb-4 flex flex-wrap gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3">${warningBadges}</div>`
             : ''
         }
-        <div class="mb-6 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm sm:p-5">
-          <div class="flex flex-wrap items-center justify-between gap-3">
-            <h3 class="text-sm font-bold text-slate-900">Abuse stats (last 24h)</h3>
+        ${systemStats ? `<details class="mb-4 rounded-xl border border-slate-200 bg-white p-4"><summary class="cursor-pointer text-sm font-semibold">Security &amp; abuse (last 24h)</summary>
+          <div class="mt-2 flex flex-wrap items-center justify-between gap-3">
+            <h3 class="text-sm font-bold text-slate-900">Observed blocks</h3>
             <div class="flex flex-wrap gap-2">
               <span class="inline-flex items-center rounded-full bg-red-100 px-3 py-1 text-xs font-semibold text-red-800">Registrations blocked: ${registrationsBlocked24h}</span>
               <span class="inline-flex items-center rounded-full bg-red-100 px-3 py-1 text-xs font-semibold text-red-800">Bookings blocked: ${bookingsBlocked24h}</span>
@@ -1287,25 +1337,24 @@ export async function mountAdminDashboard(root) {
               </div>
             </div>
           </div>
-        </div>
-        <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        </details>` : ''}
+        <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           ${admKpiCard({ label: td.kpiPending, value: pending.length, helper: td.kpiPendingHelper, tone: 'sky', iconName: 'inbox' })}
           ${admKpiCard({ label: td.kpiActive, value: active.length, helper: td.kpiActiveHelper, tone: 'emerald', iconName: 'building2' })}
           ${admKpiCard({ label: td.kpiSuspended, value: suspended.length, helper: td.kpiSuspendedHelper, tone: 'amber', iconName: 'shield' })}
           ${admKpiCard({ label: td.kpiCars, value: totalCars, helper: td.kpiCarsHelper, tone: 'orange', iconName: 'car' })}
-          ${admKpiCard({ label: td.kpiRevenue, value: `€${revenue}`, helper: td.kpiRevenueHelper, tone: 'violet', iconName: 'euro' })}
         </div>
 
         <div class="mt-6 overflow-x-auto pb-1">
           <div class="flex min-w-max gap-1 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-sm sm:min-w-0 sm:flex-wrap">
           ${tabBtn('requests', td.tabRequests)}
           ${tabBtn('active', td.tabActive)}
-          ${tabBtn('subscriptions', td.tabSubscriptions)}
-          ${tabBtn('analytics', ta.tab)}
+          ${tabBtn('analytics', ta.tab, tab === 'subscriptions')}
           ${tabBtn('communication', td.tabCommunication)}
           </div>
         </div>
 
+        ${tab === 'analytics' || tab === 'subscriptions' ? analyticsTools : ''}
         <p id="adm-msg" class="mt-4 hidden rounded-lg border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900"></p>
 
         <dialog id="adm-company-edit" class="w-full max-w-lg rounded-2xl border border-gray-200 bg-white p-0 shadow-xl">
@@ -1438,14 +1487,88 @@ export async function mountAdminDashboard(root) {
     })
   })
 
-  let activeSearchTimer
-  root.querySelector('#adm-active-search')?.addEventListener('input', (e) => {
-    clearTimeout(activeSearchTimer)
-    activeSearchTimer = setTimeout(() => {
-      adminState.activeSearch = e.target.value
-      mountAdminDashboard(root)
-    }, 280)
-  })
+  if (tab === 'active') {
+    const list = root.querySelector('#adm-worklist-rows')
+    const peek = root.querySelector('#adm-worklist-peek')
+    const search = root.querySelector('#adm-worklist-search')
+    const details = root.querySelector('#adm-company-table')
+    const dialog = root.querySelector('#adm-worklist-dialog')
+    let store
+    try { store = window.localStorage } catch { store = null }
+    const uid = session.user?.id
+    const today = currentDayLocal()
+    const draw = (focus = false) => {
+      const followups = readWorklistFollowups(store, uid)
+      const r = renderWorklistRows([...active, ...suspended], rideMap, followups, {
+        chosenId:adminState.selectedCompanyId, filter:adminState.worklistFilter, search:search.value, today,
+      })
+      adminState.selectedCompanyId = r.selected
+      list.innerHTML = r.html
+      const company = companies.find((c) => c.id === r.selected)
+      peek.innerHTML = renderCompanyQuickPanel(company, rideMap.get(r.selected), followups.get(r.selected), today, companyNames)
+      if (focus) list.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true})
+    }
+    details?.addEventListener('toggle', () => { adminState.companyTableOpen = details.open })
+    search?.addEventListener('input', () => { adminState.activeSearch = search.value; draw() })
+    root.querySelector('#adm-worklist-filter')?.addEventListener('change', (event) => {
+      adminState.worklistFilter = event.target.value
+      draw()
+    })
+    list?.addEventListener('click', (event) => {
+      const selected = event.target.closest('[data-worklist-id]')
+      if (!selected) return
+      adminState.selectedCompanyId = selected.dataset.worklistId
+      draw(true)
+      if (window.matchMedia('(max-width: 1023px)').matches) peek.scrollIntoView({block:'start'})
+    })
+    let worklistMode = null
+    let editCompanyId = null
+    peek?.addEventListener('click', (event) => {
+      const action = event.target.closest('[data-worklist-action]')?.dataset.worklistAction
+      const company = companies.find((c) => c.id === adminState.selectedCompanyId)
+      if (!action || !company) return
+      if (action === 'edit') { openEditCompany(company); return }
+      if (action === 'plan') { adminState.tab = 'subscriptions'; mountAdminDashboard(root); return }
+      if (action === 'draft') {
+        adminState.commAudience = company.status === 'suspended' ? 'inactive' : 'approved'
+        adminState.commSearch = ''
+        adminState.commSelected = [company.id]
+        adminState.tab = 'communication'
+        mountAdminDashboard(root)
+        return
+      }
+      if (action !== 'follow' && action !== 'contact') return
+      editCompanyId = company.id
+      worklistMode = action
+      const previous = readWorklistFollowups(store, uid).get(editCompanyId)
+      root.querySelector('#adm-worklist-dialog-title').textContent = action === 'contact' ? 'Log contact' : 'Set follow-up'
+      const input = root.querySelector('#adm-worklist-contact-date')
+      input.value = today
+      input.max = today
+      input.required = action === 'contact'
+      input.disabled = action !== 'contact'
+      root.querySelector('#adm-worklist-contact-field').hidden = action !== 'contact'
+      root.querySelector('#adm-worklist-due-date').value = previous?.due || ''
+      root.querySelector('#adm-worklist-error').textContent = ''
+      dialog.showModal()
+    })
+    root.querySelector('#adm-worklist-cancel')?.addEventListener('click', () => dialog.close())
+    root.querySelector('#adm-worklist-form')?.addEventListener('submit', (event) => {
+      event.preventDefault()
+      if (!editCompanyId) return
+      const due = root.querySelector('#adm-worklist-due-date').value
+      const last = readWorklistFollowups(store, uid).get(editCompanyId)?.last || ''
+      const candidate = root.querySelector('#adm-worklist-contact-date').value
+      if (saveWorklistFollowup(store, uid, editCompanyId, {due, last:worklistMode==='contact' && candidate>last ? candidate : last})) {
+        dialog.close()
+        draw()
+        showMsg('Follow-up saved on this browser.')
+      } else {
+        root.querySelector('#adm-worklist-error').textContent = 'This browser did not save the follow-up.'
+      }
+    })
+    if (list && peek && search) draw()
+  }
 
   let analyticsSearchTimer
   root.querySelector('#adm-analytics-search')?.addEventListener('input', (e) => {

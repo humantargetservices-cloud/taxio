@@ -851,6 +851,23 @@ export async function countCarsByCompanyIdsAdmin() {
   return map
 }
 
+export async function fetchAdminRideWorklist(range = 'all') {
+  const { data } = await supabase.auth.getSession()
+  if (!data?.session?.access_token) return null
+  const r = encodeURIComponent(range)
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 4500)
+  try {
+    const res = await fetch(apiUrl(`/api/admin-company-analytics?metric=rides&range=${r}`), {
+      cache: 'no-store', signal: controller.signal,
+      headers: { Authorization: `Bearer ${data.session.access_token}` },
+    })
+    if (!res.ok) return null
+    const value = await res.json()
+    return value?.ok && Array.isArray(value.companies) ? value : null
+  } finally { clearTimeout(timer) }
+}
+
 export async function fetchAdminCompanyAnalytics(range = '30d') {
   const { data: sessionData } = await supabase.auth.getSession()
   const token = sessionData?.session?.access_token
