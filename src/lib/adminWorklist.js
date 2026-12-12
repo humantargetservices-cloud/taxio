@@ -1,5 +1,11 @@
 import { escapeHtml as e } from './html.js'
 
+export const SOURCE_LABELS = {google_ads:'Google Ads', qr:'QR', share:'Shared link', unknown:'Unknown'}
+export function rideSourceSummary(rides) {
+  return rides?.requested
+    ? Object.entries(SOURCE_LABELS).filter(([k])=>rides.sources?.[k]).map(([k,label])=>label+': '+rides.sources[k]).join(' · ') || 'Source unknown'
+    : 'No recorded sources'
+}
 const DAY = /^\d{4}-\d{2}-\d{2}$/
 const KEY = 'taxio.admin.followup.v1.'
 export const SUBSCRIPTION_REVIEW_MIN = 3
@@ -95,12 +101,12 @@ export function renderCompanyQuickPanel(c, rides, followup, today = currentDayLo
     const winner = names.get(t.fulfilled_company_id) || 'Not recorded'
     const state = {new:'Requested',reviewed:'Reviewed',accepted:'Accepted',rejected:'Not accepted',completed:'Completed'}[t.state] || 'Unknown'
     // No passenger details, contact records or addresses are included.
-    return `<li class="border-t border-slate-100 py-2"><strong>${e(state)}</strong> · ${e(t.created_at?.slice(0,10)||'Unknown')}${t.rescue?' · Rescue':''}<br><span class="text-slate-600">Original: ${e(origin)} · Fulfilled by: ${e(winner)}</span></li>`
+    return `<li class="border-t border-slate-100 py-2"><strong>${e(state)}</strong> · ${e(t.created_at?.slice(0,10)||'Unknown')}${t.rescue?' · Rescue':''} · ${e(SOURCE_LABELS[t.source] || 'Unknown')}<br><span class="text-slate-600">Original: ${e(origin)} · Fulfilled by: ${e(winner)}</span></li>`
   }).join('') || '<li>No verified ride history available.</li>'
   return `<div class="border-b border-slate-100 bg-slate-50 p-4"><p class="text-xs font-semibold uppercase tracking-wide text-teal-800">Company at a glance</p><h3 class="mt-1 break-words text-xl font-bold text-slate-950">${e(c.name)}</h3><p class="text-sm text-slate-600">${e(reason)}</p>${eligible?'<p class="mt-1 text-xs text-teal-800">Eligible for subscription review. Payment status must be checked separately.</p>':''}</div>
     <div class="space-y-3 p-4">
       ${snapshot}
-      <p class="text-xs text-slate-600">Booking source and confirmed alert delivery are not recorded in this report. Not accepted does not mean missed after an alert.</p>
+      <p class="text-xs text-slate-600">Tagged booking sources: ${e(rideSourceSummary(rides))}. Unrecorded sources remain unknown. Device-confirmed alert delivery is not available; not accepted does not mean a confirmed miss.</p>
       <dl class="grid grid-cols-2 gap-2">${valueCell('Last contact',dateLabel(followup?.last,today))}${valueCell('Next follow-up',dateLabel(followup?.due,today))}</dl>
       <div class="flex flex-wrap gap-2">${opButton('follow','Set follow-up')}${opButton('contact','Log contact')}${opButton('draft','Draft message')}${opButton('edit','Edit profile')}${opButton('plan','Plan & billing')}</div>
       <details class="rounded-lg border border-slate-200 p-2.5"><summary class="cursor-pointer text-sm font-semibold">Profile & contact details</summary><div class="mt-2">${contacts}</div></details>

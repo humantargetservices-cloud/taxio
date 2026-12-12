@@ -11,17 +11,19 @@ test('verified completion only, fixture excluded, cross-company Rescue counted o
  const bookings=[booking('1','a','accepted','2026-12-10'),booking('2','a','accepted','2026-12-10'),booking('3','b','accepted','2026-12-10'),booking('4','a','draft'),booking('5','x','accepted','2026-12-10'),booking('2','a','accepted','2026-12-10'),booking('6','a','rejected')]
  const rescues=[{booking_request_id:'2',original_company_id:'a',status:'ACCEPTED',passenger_confirm_status:'CONFIRMED',accepted_by_company_id:'b'},
  {booking_request_id:'3',original_company_id:'b',status:'ACCEPTED',passenger_confirm_status:'WAITING_PASSENGER_CONFIRMATION',accepted_by_company_id:'a'}]
- const r=aggregateRideWorklist({companies:[A,B,X],bookings,rescues})
+ const r=aggregateRideWorklist({companies:[A,B,X],bookings,rescues,attribution:[{booking_id:'2',source:'qr'},{booking_id:'3',source:'google_ads'},{booking_id:'4',source:'share'}]})
  assert.deepEqual(r.totals,{requested:4,completed:3,viaRescue:1,unassignedCompletion:1})
  assert.equal(r.companies.length,2)
  const [a,b]=r.companies
- assert.equal(a.requested,3); assert.equal(a.fulfilled,1); assert.equal(a.notAccepted,1); assert.equal(a.unknownSource,3)
+ assert.equal(a.requested,3); assert.equal(a.fulfilled,1); assert.equal(a.notAccepted,1); assert.equal(a.unknownSource,2)
+ assert.deepEqual(r.sources.requested,{google_ads:1,qr:1,share:0,unknown:2})
+ assert.deepEqual(r.sources.completed,{google_ads:1,qr:1,share:0,unknown:1})
  assert.equal(b.requested,1); assert.equal(b.fulfilled,1); assert.equal(b.rescueFulfilled,1)
  assert.equal(b.recent.find(x=>x.id==='2').original_company_id,'a')
  assert.equal(b.recent.find(x=>x.id==='2').fulfilled_company_id,'b')
 })
 test('keyset reads continue beyond API cap and keep recent detail bounded',async ()=>{
- const data={companies:[A],booking_requests:Array.from({length:1102},(_,i)=>booking(String(i+1).padStart(6,'0'),'a')),rescue_requests:[]}
+ const data={companies:[A],booking_requests:Array.from({length:1102},(_,i)=>booking(String(i+1).padStart(6,'0'),'a')),rescue_requests:[],admin_booking_attribution:[]}
  const db={from(table) {
    let rows=data[table]
    const q={select(){return q},order(){return q},limit(){return q},

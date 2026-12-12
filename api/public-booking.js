@@ -1,3 +1,4 @@
+import { queueBookingAttribution } from './_bookingAttribution.js'
 import {
   getClientIp,
   getUserAgent,
@@ -324,6 +325,7 @@ async function activateDraftBooking(req, res, body) {
   }
 
   const tokenOut = String(updated.passenger_trip_token || tripToken)
+  queueBookingAttribution({supabase, req, bookingId:updated.id, status:'new'})
   return json(res, 200, {
     data: {
       ok: true,
@@ -876,6 +878,7 @@ export default async function handler(req, res) {
       console.error('[public-booking:insert]', insertErr)
       return json(res, 500, { error: 'Something went wrong. Please try again.' })
     }
+    queueBookingAttribution({supabase, req, bookingId:inserted?.id, status})
     return json(res, 200, {
       data: {
         ok: true,

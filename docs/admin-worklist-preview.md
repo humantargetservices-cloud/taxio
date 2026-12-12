@@ -1,28 +1,43 @@
-# Super Admin worklist preview
+# Super Admin rollout
 
-The four-menu UI changes the protected admin dashboard and adds a read-only ride
-report to the existing platform-admin analytics endpoint. It leaves passenger
-pages, booking creation and attribution, company alerts, Rescue workflows,
-PWA, Android, current company mutations, and database schema unchanged.
+Production uses the existing classic Super Admin at `/admin/dashboard`.
+Its **New worklist** link opens `?view=worklist`, with a link back to the
+classic dashboard. A module-load failure also falls back to the classic UI.
+Both screens still require the existing platform-admin role.
 
-## Before merging or releasing
-- Confirm the preview belongs to the staging project and accesses the staging
-  database. Existing Main installation must not be used for test mutations.
-- Check authenticated access, account switching, ride report failure, requests,
-  company tools, Rescue settings, Website Analytics, plans and message draft.
-- Compare a known completed direct ride and completed Rescue handoff to existing
-  records. Confirm explicit reviewer/fixtures are excluded before interpreting
-  review queues; the optional server setting TAXIO_ADMIN_EXCLUDED_COMPANIES
-  accepts approved exclusions by company ID or slug.
-- Verify protected Admin rejects unauthenticated access and the booking demo
-  and public/driver routes still load. Do not send live messages or trips.
-- Record last known-good deployment and use versioned rollback if needed.
+The new UI adds a read-only ride report to the existing protected analytics
+endpoint. Existing approvals, company edits, Rescue switches and contact
+tools remain. Follow-up dates are scoped to the signed-in admin on this
+browser; no automatic send, charge, blocking or cross-device notes.
 
-## Information the UI intentionally does not infer
-- The live booking records do not supply historical per-booking attribution or
-  device-confirmed alert delivery. Counts for these are unknown, not zero.
-- Subscriptions are existing plan settings/estimates, not verified paid status.
-  Follow-up can be reviewed at three verified completions; no invoice, charge,
-  message or alert is triggered automatically. No payment ledger is introduced.
-- Follow-up and contact dates are scoped to the signed-in admin in this browser.
-  There is no cross-device follow-up history or messaging automation.
+## Booking source labels
+
+Apply `supabase/migration_admin_booking_attribution.sql` before release.
+It creates a separate, service-only table. It changes no existing table,
+trigger, policy or row. It has no foreign key that could lock booking writes.
+RLS plus table privileges reject direct access by public and signed-in clients.
+
+Only a successfully committed booking can queue a label, once per booking ID.
+Drafts, failed submissions and repeat activation responses do not write.
+An optional asynchronous write with a deadline never changes the booking
+response. To turn off collection without changing the table, set
+`TAXIO_BOOKING_ATTRIBUTION_DISABLED=1` for the deployment. Set
+`TAXIO_ADMIN_EXCLUDED_COMPANIES` to any approved test IDs/slugs to omit
+them in addition to the documented fixture/name markers.
+
+Only a label is stored: Google Ads (tagged click ID present or Google paid
+UTM), QR, or Shared link. Full referrers, click IDs, customer information and
+addresses are not stored. Redirects that drop campaign tags, missing referrers,
+untagged bookings and old bookings remain Unknown. These are campaign tags,
+not validation of Google advertising spend. Do not equate rejected bookings
+with a confirmed device alert miss.
+
+## Rollout checklist
+
+- Run repository tests, new attribution/worklist tests, and an admin browser
+  check with fictional data, including the classic switch and logged-out gate.
+- Keep the existing deployment serving until Vercel has a ready replacement.
+- Verify the live classic and new admin views, the public demo booking page,
+  and the protected API. Do not send live test rides or messages.
+- If a regression appears, use the prior deployment or revert the code. Leave
+  the unused additive table in place; no database rollback is needed.
