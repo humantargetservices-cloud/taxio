@@ -40,6 +40,7 @@ import {
 import intlTelInput from 'intl-tel-input/intlTelInputWithUtils'
 import 'intl-tel-input/styles'
 
+const BOOKING_COUNTRIES = ['be', 'nl', 'lu', 'fr', 'de']
 const GOOGLE_API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || ''
 const TURNSTILE_SITE_KEY = String(import.meta.env.VITE_TURNSTILE_SITE_KEY || '').trim()
 const TURNSTILE_FRONT_ENABLED =
@@ -224,8 +225,8 @@ function attachBookingAddressController({ inputEl, panelEl, state, onUpdate, pow
     acService.getPlacePredictions(
       {
         input: q,
-        // Belgium-beta: hard country restriction (not merely a region bias)
-        componentRestrictions: { country: 'be' },
+        // Google Places supports up to five country restrictions.
+        componentRestrictions: { country: BOOKING_COUNTRIES },
       },
       (predictions, status) => {
         if (
@@ -555,10 +556,10 @@ function tokenMatchesHaystack(token, haystack) {
   return false
 }
 
-/** Belgian postal codes are 4 digits — exclude them when detecting typed street numbers. */
+/** Exclude four/five-digit postal codes and Dutch postal suffixes from street numbers. */
 function typedStreetNumberCandidates(tokens) {
   const nums = tokens.filter((t) => /^\d+[a-z]?$/.test(t))
-  const nonPostal = nums.filter((t) => !/^\d{4}$/.test(t))
+  const nonPostal = nums.filter((t) => !/^\d{4,5}$/.test(t))
   return nonPostal.length ? nonPostal : []
 }
 
@@ -582,23 +583,19 @@ function isTypedAddressIncomplete(query) {
   return false
 }
 
-function geocodeIsInBelgium(result) {
-  const short = String(geocodeComponentName(result, 'country', true) || '')
-    .trim()
-    .toUpperCase()
-  if (short === 'BE') return true
-  const long = normalizeAddressMatchText(geocodeComponentName(result, 'country'))
-  return long === 'belgium' || long === 'belgie' || long === 'belgique'
+function geocodeIsInSupportedCountry(result) {
+  const country = geocodeComponentName(result, 'country', true).toLowerCase()
+  return BOOKING_COUNTRIES.includes(country)
 }
 
 /**
- * Accept precise Belgian street-level results that practically match typed text.
+ * Accept precise supported-country street-level results that practically match typed text.
  * Tolerates punctuation, casing, accents, and common address token order.
- * Still rejects wrong street numbers and non-Belgium results.
+ * Still rejects wrong street numbers and out-of-coverage results.
  */
 function isUsableStreetGeocodeResult(result, typedQuery) {
   if (!result?.geometry?.location) return false
-  if (!geocodeIsInBelgium(result)) return false
+  if (!geocodeIsInSupportedCountry(result)) return false
 
   const formatted = String(result.formatted_address || '').trim()
   if (formatted.length < 5) return false
@@ -666,7 +663,7 @@ function geocodePracticallyMatchesTyped(result, typedQuery, flags = {}) {
   if (!streetInResult && !routeInTyped) return false
   if (!routeName && !flags.preciseType) return false
 
-  // Explicit street number (not BE postal) must match Google's street_number exactly.
+  // Explicit street number (not postal code) must match Google's street_number exactly.
   const typedNums = typedStreetNumberCandidates(typedTokens)
   if (typedNums.length) {
     if (!streetNumber || !flags.hasStreetNumber) return false
@@ -680,9 +677,10 @@ function geocodePracticallyMatchesTyped(result, typedQuery, flags = {}) {
     if (!cityOk) return false
   }
 
-  // Optional postal: if typed a 4-digit postal and Google has one, they should match.
-  const typedPostals = typedTokens.filter((t) => /^\d{4}$/.test(t))
-  if (typedPostals.length && postal && !typedPostals.includes(postal)) return false
+  // Compare numeric postal portions (NL postcodes also contain letters).
+  const typedPostals = typedTokens.filter((t) => /^\d{4,5}$/.test(t))
+  const postalNumber = postal.match(/^\d{4,5}/)?.[0]
+  if (typedPostals.length && postalNumber && !typedPostals.includes(postalNumber)) return false
 
   return true
 }
@@ -699,13 +697,13 @@ function readGeocodeLatLng(result) {
 /**
  * Forward-geocode typed address text (autocomplete fallback).
  * Only called from estimate / BOOK resolve — never from raw keystrokes alone.
- * Belgium-restricted. Does not mutate the input field.
+ * Filters results to supported countries. Does not mutate the input field.
  */
 async function geocodeTypedAddress(query) {
   const q = String(query || '').trim()
   if (isTypedAddressIncomplete(q)) return { ok: false, code: 'INCOMPLETE' }
 
-  const key = `be:${q.toLowerCase()}`
+  const key = `${BOOKING_COUNTRIES.join(',')}:${q.toLowerCase()}`
   if (typedAddressGeocodeCache.has(key)) {
     return typedAddressGeocodeCache.get(key)
   }
@@ -724,8 +722,7 @@ async function geocodeTypedAddress(query) {
       geocoder.geocode(
         {
           address: q,
-          componentRestrictions: { country: 'BE' },
-          region: 'be',
+          // Geocoder accepts only one country restriction; validate returned country instead.
         },
         (results, status) => {
           if (status !== g.GeocoderStatus.OK || !results?.length) {
@@ -1358,7 +1355,7 @@ export async function mountBookCompany(root, slug) {
     passengerPhoneIti = intlTelInput(completePhoneEl, {
       initialCountry: 'be',
       preferredCountries: ['be', 'fr', 'nl', 'de', 'gb', 'lu', 'us', 'ke', 'rw'],
-      countryOrder: ['be', 'fr', 'nl', 'de', 'gb', 'us'],
+      countryOrder: ['be', 'fr', 'nl', 'lu', 'de', 'gb', 'us'],
       nationalMode: true,
       autoPlaceholder: 'aggressive',
       formatOnDisplay: true,
