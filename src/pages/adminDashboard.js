@@ -1,3 +1,11 @@
+import {
+  basicMonthlyFeeForm,
+  bindBasicMonthlyFeeForm,
+  fetchBasicMonthlyFee,
+  formatMonthlyFee,
+  PREMIUM_MONTHLY_CENTS,
+  VEHICLE_MONTHLY_CENTS,
+} from '../lib/adminSubscriptionPricing.js'
 import { beginAdminDashboardMount, boundedAdminRead, makeAdminCoreLoader } from '../lib/adminDashboardLoading.js'
 import { navigate } from '../nav.js'
 import {
@@ -301,13 +309,14 @@ function fillCommTemplate(company, template, origin) {
     .replaceAll('{city}', company.city || '—')
 }
 
-function monthlyRevenueEuro(companies, carMap) {
+function monthlyRevenueCents(companies, carMap, basicMonthlyCents) {
   let total = 0
   for (const c of companies) {
     if (c.status !== 'approved') continue
     const n = carMap[c.id] || 0
-    const base = c.subscription_plan === 'premium' ? 50 : 30
-    total += base + 5 * n
+    const base = c.subscription_plan === 'premium' ? PREMIUM_MONTHLY_CENTS : basicMonthlyCents
+    if (base == null) return null
+    total += base + VEHICLE_MONTHLY_CENTS * n
   }
   return total
 }
@@ -398,9 +407,10 @@ export async function mountAdminDashboard(root, options = {}) {
     ? boundedAdminRead(() => fetchAdminCompanyAnalytics(adminState.analyticsRange), null)
     : Promise.resolve({ companies: [], error: null })
 
-  const [core, traffic] = await Promise.all([
+  const [core, traffic, basicMonthlyCents] = await Promise.all([
     readAdminCore(session.user?.id, options.reuseCore === true),
     trafficTask,
+    boundedAdminRead(fetchBasicMonthlyFee, null),
   ])
   if (!isCurrent()) return
   const { companies, companiesLoadError, platformRescue, totalCars, carMap, recentBookings, abuseEvents, partial } = core
@@ -409,7 +419,7 @@ export async function mountAdminDashboard(root, options = {}) {
   const pending = companies.filter((c) => c.status === 'pending')
   const active = companies.filter((c) => c.status === 'approved')
   const suspended = companies.filter((c) => c.status === 'suspended')
-  const revenue = monthlyRevenueEuro(companies, carMap)
+  const revenue = monthlyRevenueCents(companies, carMap, basicMonthlyCents)
   const regIpCounts = {}
   const bookingIpCounts = {}
   const bookingContactCounts = {}
@@ -676,9 +686,9 @@ export async function mountAdminDashboard(root, options = {}) {
         : active
             .map((c) => {
               const n = carMap[c.id] || 0
-              const base = c.subscription_plan === 'premium' ? 50 : 30
-              const carFee = 5 * n
-              const total = base + carFee
+              const base = c.subscription_plan === 'premium' ? PREMIUM_MONTHLY_CENTS : basicMonthlyCents
+              const carFee = VEHICLE_MONTHLY_CENTS * n
+              const total = base == null ? null : base + carFee
               const trips = '—'
               const inv = '—'
               return `
@@ -686,9 +696,9 @@ export async function mountAdminDashboard(root, options = {}) {
             <td class="px-4 py-3 font-semibold text-gray-900">${escapeHtml(c.name)}</td>
             <td class="px-4 py-3">${planBadge(c.subscription_plan)}</td>
             <td class="px-4 py-3 text-sm">${n}</td>
-            <td class="px-4 py-3 text-sm">€${base}</td>
-            <td class="px-4 py-3 text-sm">€${carFee}</td>
-            <td class="px-4 py-3 text-sm font-bold text-green-600">€${total}</td>
+            <td class="px-4 py-3 text-sm">${formatMonthlyFee(base)}</td>
+            <td class="px-4 py-3 text-sm">${formatMonthlyFee(carFee)}</td>
+            <td class="px-4 py-3 text-sm font-bold text-green-600">${formatMonthlyFee(total)}</td>
             <td class="px-4 py-3 text-sm text-gray-600">${trips}</td>
             <td class="px-4 py-3 text-sm text-gray-600">${inv}</td>
             <td class="px-4 py-3">
@@ -706,6 +716,7 @@ export async function mountAdminDashboard(root, options = {}) {
         <div class="mx-5 mb-4 rounded-xl border border-violet-200/80 bg-violet-50/80 px-4 py-3 text-sm text-violet-900 sm:mx-6">
           <span class="font-semibold">Note:</span> ${escapeHtml(td.subscriptionsPrepNote)}
         </div>
+        ${basicMonthlyFeeForm(basicMonthlyCents)}
         <div class="overflow-x-auto px-1 pb-2">
           <table class="w-full min-w-[1000px] text-left text-sm">
             <thead class="bg-slate-50/80">
@@ -739,13 +750,13 @@ export async function mountAdminDashboard(root, options = {}) {
           </div>
           <div class="rounded-xl border border-slate-200 bg-slate-50 p-4">
             <p class="text-xs font-semibold uppercase tracking-wide text-slate-600">${escapeHtml(td.kpiRevenue)}</p>
-            <p class="mt-1 text-xl font-bold tabular-nums text-slate-900">€${revenue}</p>
+            <p class="mt-1 text-xl font-bold tabular-nums text-slate-900">${formatMonthlyFee(revenue)}</p>
           </div>
         </div>
         <div class="mx-5 mb-6 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700 sm:mx-6">
           <p class="font-bold text-slate-900">Pricing structure</p>
           <ul class="mt-2 list-inside list-disc space-y-1 text-xs sm:text-sm">
-            <li>Basic plan: €30/month base</li>
+            <li>Basic plan: ${formatMonthlyFee(basicMonthlyCents)} per month</li>
             <li>Premium plan: €50/month base</li>
             <li>Additional cars: €5 per car per month</li>
             <li>Example: Premium + 8 cars = €50 + €40 = €90/month</li>
@@ -1271,7 +1282,7 @@ export async function mountAdminDashboard(root, options = {}) {
           ${admKpiCard({ label: td.kpiActive, value: active.length, helper: td.kpiActiveHelper, tone: 'emerald', iconName: 'building2' })}
           ${admKpiCard({ label: td.kpiSuspended, value: suspended.length, helper: td.kpiSuspendedHelper, tone: 'amber', iconName: 'shield' })}
           ${admKpiCard({ label: td.kpiCars, value: totalCars, helper: td.kpiCarsHelper, tone: 'orange', iconName: 'car' })}
-          ${admKpiCard({ label: td.kpiRevenue, value: `€${revenue}`, helper: td.kpiRevenueHelper, tone: 'violet', iconName: 'euro' })}
+          ${admKpiCard({ label: td.kpiRevenue, value: formatMonthlyFee(revenue), helper: td.kpiRevenueHelper, tone: 'violet', iconName: 'euro' })}
         </div>
 
         <div class="mt-6 overflow-x-auto pb-1">
@@ -1969,6 +1980,12 @@ export async function mountAdminDashboard(root, options = {}) {
         window.alert('Invoice send — hook to email/WhatsApp in production.')
       }
     })
+  })
+
+  bindBasicMonthlyFeeForm(root, basicMonthlyCents, {
+    reload: () => mountAdminDashboard(root, { reuseCore: true }),
+    showMessage: showMsg,
+    isCurrent,
   })
 
   root.querySelector('#adm-edit-cancel')?.addEventListener('click', () => {
