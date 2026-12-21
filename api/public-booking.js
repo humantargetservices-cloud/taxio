@@ -14,7 +14,7 @@ import { draftPriceWrite, resolveStandardBookingPrice } from './_bookingPrice.js
 
 const MAX_NOTES_LEN = 500
 const VEHICLE_TYPE_ORDER = ['Standard', 'Van', 'Luxury']
-/** Allow five minutes to finish submitting a booking. */
+/** Allow five minutes to finish submitting a scheduled pickup. */
 const PAST_RIDE_SKEW_MS = 5 * 60_000
 const PAST_RIDE_ERROR = 'Please choose a future pickup time.'
 const PRICE_UNAVAILABLE_ERROR =
@@ -24,6 +24,14 @@ function isRideDatetimeInPast(iso) {
   const t = new Date(iso).getTime()
   if (!Number.isFinite(t)) return true
   return t < Date.now() - PAST_RIDE_SKEW_MS
+}
+
+function rejectPickupTime(res, phase, service, value) {
+  const ms = value ? Date.parse(value) : NaN
+  const reason = !Number.isFinite(ms) ? 'invalid' : Date.now() - ms > 1800000 ? 'over_30_min' : '5_to_30_min'
+  // Only bounded categories. Never log the supplied time, route or passenger.
+  console.info('[booking-time]', phase, service === 'hourly' ? 'hourly' : 'scheduled', reason)
+  return json(res, 400, { error: PAST_RIDE_ERROR, code: 'PAST_RIDE_DATETIME' })
 }
 
 function normalizeEmail(email) {
@@ -152,7 +160,7 @@ async function activateDraftBooking(req, res, body) {
   const { data: existing, error: loadErr } = await supabase
     .from('booking_requests')
     .select(
-      'id, company_id, status, booking_reference, decision_deadline_at, passenger_trip_token, ride_datetime'
+      'id, company_id, status, booking_reference, decision_deadline_at, passenger_trip_token, ride_datetime, ride_now, service_type, notes'
     )
     .eq('id', bookingId)
     .eq('company_id', companyId)
@@ -163,7 +171,7 @@ async function activateDraftBooking(req, res, body) {
     if (/passenger_trip_token|schema cache|column/i.test(loadErr.message || '')) {
       const { data: existingFallback, error: load2 } = await supabase
         .from('booking_requests')
-        .select('id, company_id, status, booking_reference, decision_deadline_at, ride_datetime')
+        .select('id, company_id, status, booking_reference, decision_deadline_at, ride_datetime, ride_now, service_type, notes')
         .eq('id', bookingId)
         .eq('company_id', companyId)
         .maybeSingle()
@@ -185,11 +193,6 @@ async function activateDraftBooking(req, res, body) {
   }
   if (!existing) {
     return json(res, 404, { error: 'Booking draft not found.' })
-  }
-
-  // Authoritative: scheduled/hourly drafts must not activate with a past pickup time.
-  if (existing.ride_datetime && isRideDatetimeInPast(existing.ride_datetime)) {
-    return json(res, 400, { error: PAST_RIDE_ERROR, code: 'PAST_RIDE_DATETIME' })
   }
 
   const respondActivated = (row, already) => {
@@ -238,6 +241,13 @@ async function activateDraftBooking(req, res, body) {
     return json(res, 409, { error: 'Booking is no longer a draft.' })
   }
 
+  // Older form versions saved the mode in the draft notes before ride_now existed.
+  const rideNow = existing.service_type !== 'hourly' && (existing.ride_now ??
+    /^Draft quick book · [^·]+ · now\b/.test(existing.notes || ''))
+  if (!rideNow && isRideDatetimeInPast(existing.ride_datetime)) {
+    return rejectPickupTime(res, 'activate', existing.service_type, existing.ride_datetime)
+  }
+
   let decisionSeconds = 25
   try {
     const { data: secs } = await supabase.rpc('taxio_rescue_decision_seconds')
@@ -260,6 +270,7 @@ async function activateDraftBooking(req, res, body) {
     passenger_trip_token: tripToken,
     passenger_locale: passengerLocale,
   }
+  if (rideNow) patch.ride_datetime = new Date().toISOString()
   if (notes) patch.notes = notes
 
   let updated = null
@@ -340,6 +351,10 @@ async function activateDraftBooking(req, res, body) {
 }
 
 export default async function handler(req, res) {
+  if (req.method === 'GET') {
+    res.setHeader('Cache-Control', 'no-store')
+    return json(res, 200, { serverTime: Date.now() })
+  }
   if (req.method !== 'POST') return json(res, 405, { error: 'Method not allowed' })
   const envErr = validateSupabaseServiceEnv()
   if (envErr) return json(res, 503, { error: envErr })
@@ -374,14 +389,13 @@ export default async function handler(req, res) {
     const honeypot = String(body.website || '').trim()
     const formStartedAt = Number(body.formStartedAt || 0)
     const submissionFingerprint = String(body.submissionFingerprint || '').trim().slice(0, 220)
-    const hasExplicitRideDatetime =
-      !!body.ride_datetime && !Number.isNaN(new Date(body.ride_datetime).getTime())
-    if (hasExplicitRideDatetime && isRideDatetimeInPast(body.ride_datetime)) {
-      return json(res, 400, { error: PAST_RIDE_ERROR, code: 'PAST_RIDE_DATETIME' })
+    const rideNow = serviceType === 'standard' && !body.ride_datetime && body.ride_mode !== 'schedule'
+    if (!rideNow && (!body.ride_datetime || isRideDatetimeInPast(body.ride_datetime))) {
+      return rejectPickupTime(res, 'prepare', serviceType, body.ride_datetime)
     }
-    const requestedRideDate = hasExplicitRideDatetime
-      ? new Date(body.ride_datetime).toISOString()
-      : new Date().toISOString()
+    const requestedRideDate = rideNow
+      ? new Date().toISOString()
+      : new Date(body.ride_datetime).toISOString()
     const notesRaw = String(body.notes || '')
     const notes = notesRaw.slice(0, MAX_NOTES_LEN)
     // Filled after company pricing is known. Never taken from the passenger body.
@@ -539,31 +553,28 @@ export default async function handler(req, res) {
     // Reuse an existing matching draft instead of inserting another row.
     if (status === 'draft') {
       const thirtyMinutesAgo = new Date(Date.now() - 30 * 60 * 1000).toISOString()
-      let reuseQuery = supabase
-        .from('booking_requests')
-        .select('id, booking_reference, status, decision_deadline_at, estimated_price_eur')
-        .eq('company_id', companyId)
-        .eq('status', 'draft')
-        .eq('pickup_address', pickup)
-        .eq('dropoff_address', dropoffFinal)
-        .gte('created_at', thirtyMinutesAgo)
-        .order('created_at', { ascending: false })
-        .limit(1)
-      reuseQuery = carType ? reuseQuery.eq('car_type', carType) : reuseQuery.is('car_type', null)
-      let { data: reusableDraft, error: reuseErr } = await reuseQuery.maybeSingle()
-      if (reuseErr && missingColumn(reuseErr, 'estimated_price_eur')) {
-        let retry = supabase
+      function matchingDraft(columns) {
+        let query = supabase
           .from('booking_requests')
-          .select('id, booking_reference, status, decision_deadline_at')
+          .select(columns)
           .eq('company_id', companyId)
           .eq('status', 'draft')
           .eq('pickup_address', pickup)
           .eq('dropoff_address', dropoffFinal)
+          .eq('service_type', serviceType)
+          .eq('ride_now', rideNow)
           .gte('created_at', thirtyMinutesAgo)
           .order('created_at', { ascending: false })
           .limit(1)
-        retry = carType ? retry.eq('car_type', carType) : retry.is('car_type', null)
-        const again = await retry.maybeSingle()
+        query = carType ? query.eq('car_type', carType) : query.is('car_type', null)
+        if (!rideNow) query = query.eq('ride_datetime', requestedRideDate)
+        if (serviceType === 'hourly') query = query.eq('duration_hours', durationHours)
+        return query.maybeSingle()
+      }
+      const columns = 'id, booking_reference, status, decision_deadline_at'
+      let { data: reusableDraft, error: reuseErr } = await matchingDraft(columns + ', estimated_price_eur')
+      if (reuseErr && missingColumn(reuseErr, 'estimated_price_eur')) {
+        const again = await matchingDraft(columns)
         reusableDraft = again.data
         reuseErr = again.error
       }
@@ -759,6 +770,7 @@ export default async function handler(req, res) {
       customer_phone: riderPhoneDigits,
       customer_email: riderEmail || null,
       ride_datetime: requestedRideDate,
+      ride_now: rideNow,
       notes: notes || null,
       status,
       booking_reference: bookingReference,

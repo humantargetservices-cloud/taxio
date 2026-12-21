@@ -1,4 +1,5 @@
 import {
+  apiUrl,
   fetchApprovedCompanyBySlug,
   createDraftBookingLog,
   activateDraftBookingLog,
@@ -33,8 +34,8 @@ import {
   trackCompanyAnalyticsEvent,
 } from '../lib/companyAnalytics.js'
 import {
-  defaultFutureBelgiumDatetimeLocal,
-  isDatetimeLocalInPast,
+  belgiumPickupIso,
+  PAST_RIDE_SKEW_MS,
   toBelgiumDatetimeLocalValue,
 } from '../lib/belgiumTime.js'
 import intlTelInput from 'intl-tel-input/intlTelInputWithUtils'
@@ -892,6 +893,13 @@ export async function mountBookCompany(root, slug) {
 
   const isDemo = isDemoBookingSlug(slug)
   const formStartedAt = Date.now()
+  let clockOffset = null
+  const bookingNow = () => Date.now() + (clockOffset ?? 0)
+  const clockSync = fetch(apiUrl('/api/public-booking'), { cache: 'no-store' })
+    .then(r => r.ok ? r.json() : null)
+    .then(data => {
+      if (Number.isFinite(data?.serverTime)) clockOffset = data.serverTime - Date.now()
+    }).catch(() => {}) // The API still validates when the clock request is unavailable.
 
   let company
   try {
@@ -1107,13 +1115,14 @@ export async function mountBookCompany(root, slug) {
                 <button type="button" id="bk-ride-schedule" class="min-h-12 rounded-2xl border-2 border-slate-200 bg-slate-50 px-3 py-3 text-sm font-semibold text-slate-600 transition hover:border-slate-300 hover:text-slate-800 dark:border-slate-600 dark:bg-slate-800/50 dark:text-slate-400 dark:hover:border-slate-500 dark:hover:text-slate-300">${escapeHtml(tb.schedule)}</button>
               </div>
               <div id="bk-schedule-wrap" class="mt-3 hidden">
+                <label for="bk-schedule-at" class="mb-1 block text-sm font-semibold text-slate-700 dark:text-slate-200">${escapeHtml(tb.pickupTimeZone)}</label>
                 <input id="bk-schedule-at" type="datetime-local" class="h-12 w-full rounded-2xl border border-slate-200 bg-white px-4 text-sm font-medium text-slate-900 shadow-inner shadow-slate-900/5 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/20 dark:border-slate-600/80 dark:bg-slate-800/80 dark:text-slate-100 dark:shadow-black/20 dark:focus:border-amber-400 dark:focus:ring-amber-400/25" />
               </div>
             </div>
 
             <div id="bk-hourly-wrap" class="hidden space-y-4">
               <div>
-                <label class="text-sm font-bold text-slate-800 dark:text-slate-100" for="bk-hourly-start">${escapeHtml(tb.hourlyStartLabel)}</label>
+                <label class="text-sm font-bold text-slate-800 dark:text-slate-100" for="bk-hourly-start">${escapeHtml(tb.hourlyStartLabel)} (${escapeHtml(tb.pickupTimeZone)})</label>
                 <input id="bk-hourly-start" type="datetime-local" class="mt-2 h-12 w-full rounded-2xl border border-slate-200 bg-white px-4 text-sm font-medium text-slate-900 shadow-inner shadow-slate-900/5 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/20 dark:border-slate-600/80 dark:bg-slate-800/80 dark:text-slate-100 dark:shadow-black/20 dark:focus:border-amber-400 dark:focus:ring-amber-400/25" />
               </div>
               <div>
@@ -1487,7 +1496,7 @@ export async function mountBookCompany(root, slug) {
       const lines = [msgs.waHourlyIntro]
       lines.push(companyLine)
       lines.push(fillWaTemplate(msgs.waLinePickup, { pickup: pu }))
-      lines.push(fillWaTemplate(msgs.waLineStartTime, { startTime: startRaw }))
+      lines.push(fillWaTemplate(msgs.waLineStartTime, { startTime: pickupTimeLabel(startRaw) }))
       const durationVal = fillWaTemplate(msgs.waDurationHours, {
         hours: String(Number.isFinite(hours) ? hours : hourlyCfg.minHours),
       })
@@ -1507,7 +1516,7 @@ export async function mountBookCompany(root, slug) {
     const whenText =
       rideMode === 'schedule'
         ? scheduleInput?.value
-          ? `${msgs.waWhenScheduled}: ${scheduleInput.value}`
+          ? `${msgs.waWhenScheduled}: ${pickupTimeLabel(scheduleInput.value)}`
           : msgs.waWhenScheduled
         : msgs.waWhenRideNow
 
@@ -1544,7 +1553,7 @@ I would like to request a by-hour taxi service.
 
 Service: By hour / ${svcLabel}
 Pickup: ${pu}
-Start time: ${startRaw}
+Start time: ${pickupTimeLabel(startRaw)}
 Duration: ${hours} hours
 Car type: ${selectedCar}
 Reference price: from €${hourlyCfg.rateEur}/hour, minimum ${hourlyCfg.minHours} hours
@@ -1557,7 +1566,7 @@ Final price to be confirmed with the taxi company.`
     const whenLine =
       rideMode === 'schedule'
         ? scheduleInput?.value
-          ? `Scheduled at ${scheduleInput.value}`
+          ? `Scheduled at ${pickupTimeLabel(scheduleInput.value)}`
           : 'Scheduled'
         : 'Ride now'
     const estimateDistance = latestEstimate ? `${latestEstimate.distanceKm} km` : 'N/A'
@@ -1585,14 +1594,18 @@ Estimate price: ${estimatePrice}${refLine}`
     return `sms:${normalized}?body=${encodeURIComponent(message)}`
   }
 
+  function pickupTimeLabel(raw) {
+    return raw ? `${raw.replace('T', ' ')} (${tBooking(getLocale()).pickupTimeZone})` : '—'
+  }
+
   function formatSummaryWhen() {
     const msgs = tBooking(getLocale())
     if (isHourlyMode()) {
-      return hourlyStartEl?.value || '—'
+      return pickupTimeLabel(hourlyStartEl?.value)
     }
     if (rideMode === 'schedule') {
       return scheduleInput?.value
-        ? `${msgs.waWhenScheduled}: ${scheduleInput.value}`
+        ? `${msgs.waWhenScheduled}: ${pickupTimeLabel(scheduleInput.value)}`
         : msgs.waWhenScheduled
     }
     return msgs.waWhenRideNow
@@ -1671,6 +1684,10 @@ Estimate price: ${estimatePrice}${refLine}`
   }
 
   function showCompleteError(message) {
+    if (message === tBooking(getLocale()).errSchedulePast) {
+      showTimeCorrection()
+      return
+    }
     if (!completeErrEl) return
     completeErrEl.textContent = passengerSafeError(message)
     completeErrEl.classList.remove('hidden')
@@ -1741,13 +1758,7 @@ Estimate price: ${estimatePrice}${refLine}`
           errEl.classList.remove('hidden')
           return false
         }
-        if (isDatetimeLocalInPast(startRaw)) {
-          errEl.textContent =
-            msgs.errSchedulePast || 'Please choose a future pickup time.'
-          errEl.classList.remove('hidden')
-          enforceScheduleMinAndDefault()
-          return false
-        }
+        if (!validPickup(startRaw)) return false
         const hours = Number(hourlyHoursEl?.value)
         if (!Number.isFinite(hours) || hours < hourlyCfg.minHours) {
           errEl.textContent = String(msgs.errHourlyDuration).replace(
@@ -1771,13 +1782,7 @@ Estimate price: ${estimatePrice}${refLine}`
             errEl.classList.remove('hidden')
             return false
           }
-          if (isDatetimeLocalInPast(raw)) {
-            errEl.textContent =
-              msgs.errSchedulePast || 'Please choose a future pickup time.'
-            errEl.classList.remove('hidden')
-            enforceScheduleMinAndDefault()
-            return false
-          }
+          if (!validPickup(raw)) return false
         }
       }
     }
@@ -1805,33 +1810,58 @@ Estimate price: ${estimatePrice}${refLine}`
   }
 
   function enforceScheduleMinAndDefault() {
-    const min = toBelgiumDatetimeLocalValue(new Date())
-    const fallback = defaultFutureBelgiumDatetimeLocal(15)
-    if (scheduleInput) {
-      scheduleInput.min = min
-      if (!scheduleInput.value || isDatetimeLocalInPast(scheduleInput.value)) {
-        scheduleInput.value = fallback
+    const now = bookingNow()
+    for (const field of [scheduleInput, hourlyStartEl]) {
+      if (!field) continue
+      if (clockOffset !== null) field.min = toBelgiumDatetimeLocalValue(now - PAST_RIDE_SKEW_MS)
+      if (!field.value && !field.dataset.edited) {
+        field.value = toBelgiumDatetimeLocalValue(now + 15 * 60_000)
       }
     }
-    if (hourlyStartEl) {
-      hourlyStartEl.min = min
-      if (!hourlyStartEl.value || isDatetimeLocalInPast(hourlyStartEl.value)) {
-        hourlyStartEl.value = fallback
-      }
+  }
+
+  function showTimeCorrection(invalid = false) {
+    hideCompleteStep()
+    const field = isHourlyMode() ? hourlyStartEl : scheduleInput
+    const msgs = tBooking(getLocale())
+    errEl.textContent = invalid ? msgs.invalidPickupTime : msgs.errSchedulePast
+    errEl.setAttribute('role', 'alert')
+    errEl.classList.remove('hidden')
+    function action(label, run) {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.className = 'mr-3 mt-2 inline-block font-bold underline'
+      button.textContent = label
+      button.onclick = run
+      errEl.append(button)
     }
+    errEl.append(document.createElement('br'))
+    action(msgs.changePickupTime, () => {
+      field.focus()
+      try { field.showPicker?.() } catch { /* Manual entry remains available. */ }
+    })
+    if (!isHourlyMode()) action(msgs.rideNow, () => {
+      rideNowBtn.click()
+      bookBtn.focus()
+    })
+    errEl.scrollIntoView({ block: 'center' })
+  }
+
+  function validPickup(raw) {
+    const now = bookingNow()
+    const iso = belgiumPickupIso(raw, now)
+    if (iso && (clockOffset === null || Date.parse(iso) >= now - PAST_RIDE_SKEW_MS)) return true
+    showTimeCorrection(!iso)
+    return false
   }
 
   function refreshWaState() {
     if (!bookBtn) return
     const puOk = !!pickupEl.value.trim()
-    const scheduleOk =
-      rideMode !== 'schedule' ||
-      (!!scheduleInput?.value && !isDatetimeLocalInPast(scheduleInput.value))
+    // Leave the button usable for expired times so the rider can correct them.
+    const scheduleOk = rideMode !== 'schedule' || !!scheduleInput?.value
     const tripOk = isHourlyMode()
-      ? puOk &&
-        !!hourlyStartEl?.value &&
-        !isDatetimeLocalInPast(hourlyStartEl.value) &&
-        Number(hourlyHoursEl?.value) >= hourlyCfg.minHours
+      ? puOk && !!hourlyStartEl?.value && Number(hourlyHoursEl?.value) >= hourlyCfg.minHours
       : puOk && !!dropEl.value.trim() && scheduleOk
     const hasChannel = !!(companyWhatsAppDigits || normalizedCompanyPhone || company.email)
     const ok = termsEl.checked && tripOk && hasChannel
@@ -2154,8 +2184,16 @@ Estimate price: ${estimatePrice}${refLine}`
   })
 
   enforceScheduleMinAndDefault()
+  void clockSync.then(() => {
+    if (clockOffset === null) return
+    for (const field of [scheduleInput, hourlyStartEl]) {
+      if (field && !field.dataset.edited && field !== document.activeElement) field.value = ''
+    }
+    enforceScheduleMinAndDefault()
+  })
   ;[scheduleInput, hourlyStartEl].forEach((el) => {
     if (!el) return
+    el.addEventListener('input', () => { el.dataset.edited = 'yes' })
     el.addEventListener('focus', enforceScheduleMinAndDefault)
     el.addEventListener('click', enforceScheduleMinAndDefault)
   })
@@ -2441,20 +2479,16 @@ Estimate price: ${estimatePrice}${refLine}`
     w.document.close()
   })
 
+  function selectedPickupIso() {
+    if (isHourlyMode()) return belgiumPickupIso(hourlyStartEl?.value, bookingNow())
+    return rideMode === 'schedule' ? belgiumPickupIso(scheduleInput?.value, bookingNow()) : null
+  }
+
   function tripDraftFingerprint() {
     const pu = pickupEl.value.trim()
     const hourlyActive = isHourlyMode()
     const doff = hourlyActive ? HOURLY_DROPOFF_PLACEHOLDER : dropEl.value.trim()
-    let rideDateIso = 'ride_now'
-    if (hourlyActive) {
-      const raw = hourlyStartEl?.value || ''
-      const d = new Date(raw)
-      rideDateIso = Number.isNaN(d.getTime()) ? 'invalid' : d.toISOString()
-    } else if (rideMode === 'schedule') {
-      const raw = scheduleInput?.value || ''
-      const d = raw ? new Date(raw) : null
-      rideDateIso = d && !Number.isNaN(d.getTime()) ? d.toISOString() : 'schedule'
-    }
+    const rideDateIso = selectedPickupIso() || (hourlyActive || rideMode === 'schedule' ? 'invalid' : 'ride_now')
     // Do not include estimate price — updates would spawn duplicate drafts.
     return [
       company.id,
@@ -2472,14 +2506,7 @@ Estimate price: ${estimatePrice}${refLine}`
     const hourlyActive = isHourlyMode()
     const doff = hourlyActive ? HOURLY_DROPOFF_PLACEHOLDER : dropEl.value.trim()
     const honeypot = String(root.querySelector('#bk-hp')?.value || '').trim()
-    let rideDateIso = null
-    if (hourlyActive) {
-      const d = new Date(hourlyStartEl?.value || '')
-      if (!Number.isNaN(d.getTime())) rideDateIso = d.toISOString()
-    } else if (rideMode === 'schedule') {
-      const d = new Date(scheduleInput?.value || '')
-      if (!Number.isNaN(d.getTime())) rideDateIso = d.toISOString()
-    }
+    const rideDateIso = selectedPickupIso()
     const estimateLineForNotes = latestEstimate
       ? `\nEstimate: ${latestEstimate.distanceKm} km, ${latestEstimate.durationMin} min, €${latestEstimate.estimatedPrice}`
       : ''
@@ -2510,6 +2537,7 @@ Estimate price: ${estimatePrice}${refLine}`
       customer_phone: '',
       customer_email: null,
       ride_datetime: rideDateIso,
+      ride_mode: hourlyActive ? 'schedule' : rideMode,
       pickup_lat: pickupLat,
       pickup_lng: pickupLng,
       dropoff_lat: dropoffLat,
@@ -2557,8 +2585,8 @@ Estimate price: ${estimatePrice}${refLine}`
         }
         if (draftPrep?.fp === fp) {
           draftPrep = { fp, promise, data: prepared }
+          frozenBookingReference = prepared.booking_reference
         }
-        frozenBookingReference = prepared.booking_reference
         return prepared
       } catch (err) {
         if (draftPrep?.fp === fp) draftPrep = null
@@ -2591,7 +2619,9 @@ Estimate price: ${estimatePrice}${refLine}`
     const openReview = () => {
       showCompleteStep()
       setChannelButtonsLocked(false)
+      const reviewFingerprint = tripDraftFingerprint()
       void startDraftPrepare().catch((err) => {
+        if (reviewFingerprint !== tripDraftFingerprint() || completeEl?.classList.contains('hidden')) return
         console.warn('[createDraftBookingLog]', err?.message || err)
         showCompleteError(passengerSafeError(err, msgs.errBookingGeneric))
       })
@@ -2783,7 +2813,7 @@ Estimate price: ${estimatePrice}${refLine}`
             passenger_locale: getLocale(),
           })
         let { error: actErr, data: actData } = await run()
-        if (actErr) ({ error: actErr, data: actData } = await run())
+        if (actErr && actErr.code !== 'PAST_RIDE_DATETIME') ({ error: actErr, data: actData } = await run())
         if (actErr) throw actErr
         activatedBookingId = String(actData?.id || draft.id)
         if (actData?.booking_reference) {
@@ -2897,7 +2927,7 @@ Estimate price: ${estimatePrice}${refLine}`
             passenger_locale: getLocale(),
           })
         let { error: actErr, data: actData } = await run()
-        if (actErr) ({ error: actErr, data: actData } = await run())
+        if (actErr && actErr.code !== 'PAST_RIDE_DATETIME') ({ error: actErr, data: actData } = await run())
         if (actErr) throw actErr
         activatedBookingId = String(actData?.id || draft.id)
         if (actData?.booking_reference) {

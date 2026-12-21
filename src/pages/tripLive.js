@@ -4,12 +4,12 @@
  */
 import { apiUrl } from '../lib/api.js'
 import { passengerRescueConfirm, passengerRescueCancel } from '../lib/rescue.js'
-import { formatDateTime } from '../lib/format.js'
+import { toBelgiumDatetimeLocalValue } from '../lib/belgiumTime.js'
 import { escapeHtml } from '../lib/html.js'
 import { icon } from '../lib/icons.js'
 import { taxioLogoImg } from '../lib/taxioLogo.js'
 import { cleanTripPriceDisplay } from '../lib/rescuePrice.js'
-import { tTripLive } from '../i18n.js'
+import { tBooking, tTripLive } from '../i18n.js'
 import { getLocale } from '../lib/locale.js'
 import { syncPassengerActiveTripFromStatus } from '../lib/passengerActiveTrip.js'
 import {
@@ -18,6 +18,11 @@ import {
 } from '../lib/passengerTripToken.js'
 
 const POLL_MS = 4000
+
+function pickupTime(iso) {
+  const local = iso && toBelgiumDatetimeLocalValue(iso)
+  return local ? `${local.replace('T', ' ')} (${tBooking(getLocale()).pickupTimeZone})` : '—'
+}
 
 function fillTpl(template, vars) {
   let s = String(template || '')
@@ -62,7 +67,7 @@ function tripMetaRow(label, valueHtml) {
 
 function tripSummaryHtml(trip, tl) {
   if (!trip) return ''
-  const when = formatDateTime(trip.ride_datetime) || '—'
+  const when = pickupTime(trip.ride_datetime)
   const destination =
     trip.service_type === 'hourly'
       ? tl.hourlyDestination || 'Hourly'
@@ -124,7 +129,7 @@ function contactButtonsHtml(contacts, companyName, trip, tl) {
     trip?.service_type === 'hourly'
       ? tl.hourlyDestination || 'Hourly'
       : trip?.dropoff || '—'
-  const when = formatDateTime(trip?.ride_datetime) || '—'
+  const when = pickupTime(trip?.ride_datetime)
   const prefill = buildPassengerToCompanyMessage(tl, {
     companyName: name,
     bookingReference: trip?.booking_reference,
