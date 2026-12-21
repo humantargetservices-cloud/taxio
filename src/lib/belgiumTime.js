@@ -5,21 +5,22 @@ export const BELGIUM_TZ = 'Europe/Brussels'
 /** Allow tiny clock skew between browser and server. */
 export const PAST_RIDE_SKEW_MS = 60_000
 
+const fmt = new Intl.DateTimeFormat('en-GB', {
+  timeZone: BELGIUM_TZ,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+})
+
 /**
  * Format an instant as `YYYY-MM-DDTHH:mm` in Europe/Brussels (for datetime-local min/value).
  */
 export function toBelgiumDatetimeLocalValue(date = new Date()) {
   const d = date instanceof Date ? date : new Date(date)
   if (Number.isNaN(d.getTime())) return ''
-  const fmt = new Intl.DateTimeFormat('en-GB', {
-    timeZone: BELGIUM_TZ,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  })
   const parts = {}
   for (const p of fmt.formatToParts(d)) {
     if (p.type !== 'literal') parts[p.type] = p.value
@@ -39,12 +40,24 @@ export function isRideInstantInPast(isoOrDate, skewMs = PAST_RIDE_SKEW_MS) {
   return t < Date.now() - Math.max(0, skewMs)
 }
 
-/**
- * datetime-local wall value — parsed as browser local (BE users ≈ Brussels).
- * Also reject empty/invalid.
- */
+// A datetime-local field has no offset. Round-trip against Brussels to reject
+// nonexistent spring times and prefer the first still available occurrence of a repeated hour.
+export function belgiumPickupIso(value) {
+  const raw = String(value || '').trim()
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(raw)) return null
+  const wall = Date.parse(raw + ':00Z')
+  if (!Number.isFinite(wall)) return null
+  let match = null
+  for (const hours of [2, 1]) {
+    const candidate = new Date(wall - hours * 3600000)
+    if (toBelgiumDatetimeLocalValue(candidate) !== raw) continue
+    match = candidate.toISOString()
+    if (!isRideInstantInPast(candidate)) break
+  }
+  return match
+}
+
 export function isDatetimeLocalInPast(localValue, skewMs = PAST_RIDE_SKEW_MS) {
-  const raw = String(localValue || '').trim()
-  if (!raw) return true
-  return isRideInstantInPast(raw, skewMs)
+  const iso = belgiumPickupIso(localValue)
+  return !iso || isRideInstantInPast(iso, skewMs)
 }

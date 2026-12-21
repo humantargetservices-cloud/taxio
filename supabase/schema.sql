@@ -77,6 +77,7 @@ CREATE TABLE public.booking_requests (
   pickup_address text NOT NULL,
   dropoff_address text NOT NULL,
   ride_datetime timestamptz NOT NULL,
+  ride_now boolean,
   notes text,
   status text NOT NULL DEFAULT 'new'
     CHECK (status IN ('draft', 'new', 'reviewed', 'accepted', 'rejected')),
